@@ -18,6 +18,11 @@ page_width_mm = 124
 page_height_mm = 190
 pages_block_depth_mm = 0
 
+# physical book size
+book_width_mm = page_width_mm + 0.5 # add 0.5 mm for the softcover glue binding
+book_height_mm = page_height_mm
+book_depth_mm = pages_block_depth_mm + 0.6 # add 0.6 mm for the softcover front and back
+
 # physical page width after unbinding
 # unbinding removes a small strip (about 5 mm width) from the inside edge
 unbinded_page_width_mm = page_width_mm - 5 # 5 mm width was removed
