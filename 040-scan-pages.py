@@ -178,6 +178,8 @@ def main():
         print("view scanned files:")
         print(f"  {get_image_viewer_argstr(scanned_files, config)}")
 
+    print(f"done {batch}")
+
 
 if __name__ == "__main__":
     main()
