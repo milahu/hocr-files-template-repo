@@ -247,8 +247,16 @@ def load_config(config_path=config_path, base_config=None):
 
     config.rotated_scan_aspect = config.rotated_scan_x / config.rotated_scan_y
 
+    # NOTE config.scan_margin is deprecated in favor of config.scan_margin_mm
     if not hasattr(config, "scan_margin"):
-        config.scan_margin = 10
+        if not hasattr(config, "scan_margin_mm"):
+            config.scan_margin_mm = 10
+        config.scan_margin = config.scan_margin_mm
+    elif not hasattr(config, "scan_margin_mm"):
+        # hasattr(config, "scan_margin") == True
+        config.scan_margin_mm = config.scan_margin
+
+    assert config.scan_margin_mm == config.scan_margin
 
     config.margined_scan_width_mm = min(
         config.scan_width_mm + config.scan_margin,
