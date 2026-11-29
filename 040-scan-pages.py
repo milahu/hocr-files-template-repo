@@ -30,6 +30,7 @@ SCAN_CONFIG_KEYS = (
     "max_scan_height_mm",
     "scan_width_mm",
     "scan_height_mm",
+    "scan_margin_mm",
     "margined_scan_width_mm",
     "margined_scan_height_mm",
     "scan_resolution",
