@@ -4,7 +4,8 @@ Choose the cleanest scan of each page from repeated book scans.
 
 Inputs:
     040-scan-pages/010.tiff
-    040-scan-pages.tmp.<timestamp>/010.tiff
+    040-scan-pages.20261129T143025Z+0100/010.tiff
+    040-scan-pages.tmp.<unix-timestamp>/010.tiff (legacy)
     ...
 
 Output:
@@ -82,10 +83,13 @@ def page_images(directory):
 def discover_sources(src):
     """Find the main scan directory and timestamped repeat-scan directories."""
     dirs = [src]
-    dirs.extend(sorted(
-        p for p in src.parent.glob(f"{src.name}.tmp.*")
-        if p.is_dir()
-    ))
+    digit = "[0-9]"
+    timestamp = f"{digit * 8}T{digit * 6}Z[+-]{digit * 4}"
+    for suffix in (timestamp, "tmp.*"):
+        dirs.extend(
+            path for path in src.parent.glob(f"{src.name}.{suffix}")
+            if path.is_dir()
+        )
 
     pages = {}
     for directory in dirs:
@@ -291,7 +295,7 @@ def main():
         help=f"main scan directory (default: {SRC})",
     )
     parser.add_argument(
-        "--dst", type=Path, default=DST,
+        "--dst", type=Path, default=DST, metavar="DIR",
         help=f"output directory (default: {DST})",
     )
     parser.add_argument(
@@ -306,7 +310,13 @@ def main():
 
     src = args.src
     dst = args.dst
+    output_dir = dst.resolve()
+    if src.resolve() == output_dir:
+        parser.error(f"input directory must differ from {dst}")
     pages = discover_sources(src)
+    batch_dirs = {path.parent for candidates in pages.values() for path in candidates}
+    if any(directory.resolve() == output_dir for directory in batch_dirs):
+        parser.error(f"input batch directories must differ from {dst}")
     outputs = {}
     for number, path in sorted(page_images(dst)):
         outputs.setdefault(number, []).append(path)

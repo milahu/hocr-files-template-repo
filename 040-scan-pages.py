@@ -1,29 +1,19 @@
 #!/usr/bin/env python3
 
-import os
 import argparse
-import importlib.util
 import shlex
 import subprocess
-import sys
 import time
+from datetime import datetime
 from pathlib import Path
-import shutil
 
 from _shared import (
     load_config,
-    get_page_num,
     get_image_viewer_argstr,
 )
 
-keep_tempfiles = True
-
 
 def main():
-    script_dir = Path(__file__).resolve().parent
-    dst = Path(Path(__file__).stem)
-    # os.chdir(script_dir)
-
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "scanner_name",
@@ -46,16 +36,10 @@ def main():
 
     config = load_config()
 
-    dst.mkdir(exist_ok=True)
-
-    tmp_root = dst.parent
-    tmp_batch = tmp_root / f"{dst.name}.tmp.{int(time.time())}"
-    print(f"scanning to tmp_batch: {tmp_batch}")
-
-    if tmp_batch.exists():
-        shutil.rmtree(tmp_batch)
-
-    tmp_batch.mkdir(parents=True)
+    timestamp = datetime.now().astimezone().strftime("%Y%m%dT%H%M%SZ%z")
+    batch = Path(f"{Path(__file__).stem}.{timestamp}")
+    batch.mkdir()
+    print(f"scanning to {batch}")
 
     page_num_fmt = f"%0{config.page_num_width}d"
 
@@ -77,15 +61,14 @@ def main():
         "--AutoDeskew=no",
         "-x", str(config.margined_scan_width_mm),
         "-y", str(config.margined_scan_height_mm),
-        f"--batch={tmp_batch / (page_num_fmt + '.' + config.scan_format)}",
+        f"--batch={batch / (page_num_fmt + '.' + config.scan_format)}",
         "--progress",
         "--batch-print",
         f"--batch-start={args.first_page}",
     ]
 
-    args_file = dst / "scanimage-args.txt"
-    if not args_file.exists():
-        args_file.write_text(" ".join(shlex.quote(x) for x in cmd) + "\n")
+    args_file = batch / "scanimage-args.txt"
+    args_file.write_text(shlex.join(cmd) + "\n")
 
     t1 = time.time()
 
@@ -97,52 +80,13 @@ def main():
     if proc.returncode != 0:
         print(f"scanimage failed with returncode {proc.returncode}")
 
-    added = 0
-    skipped = 0
-    added_files = []
-    for src in sorted(tmp_batch.glob(f"*.{config.scan_format}")):
-        dst_file = dst / src.name
-        if dst_file.exists():
-            print(f"keeping {dst_file}")
-            if not keep_tempfiles:
-                src.unlink()
-            skipped += 1
-        else:
-            print(f"adding {dst_file}")
-            shutil.move(src, dst_file)
-            added += 1
-            added_files.append(dst_file)
-    if keep_tempfiles:
-        # remove empty dir
-        try:
-            os.rmdir(tmp_batch)
-        except OSError as exc:
-            if exc.errno != 39:
-                raise
-            # OSError: [Errno 39] Directory not empty
-            print(f"keeping tempfiles in tmp_batch: {tmp_batch}")
-            print("  todo: remove tempfiles:")
-            print(f"    rm -rf {tmp_batch}")
-            pass
-    else:
-        shutil.rmtree(tmp_batch)
+    scanned_files = sorted(batch.glob(f"*.{config.scan_format}"))
+    print(f"scanned {len(scanned_files)} pages in {int(time.time() - t1)} seconds")
 
-    t2 = time.time()
+    if scanned_files:
+        print("view scanned files:")
+        print(f"  {get_image_viewer_argstr(scanned_files, config)}")
 
-    num_pages_scanned = added + skipped
-    print(
-        f"scanned {num_pages_scanned} pages, "
-        f"added {added}, skipped {skipped} existing "
-        f"in {int(t2 - t1)} seconds"
-    )
-
-    if not added_files:
-        return
-
-    added_files.sort()
-
-    print("view added files:")
-    print(f"  {get_image_viewer_argstr(added_files, config)}")
 
 if __name__ == "__main__":
     main()
