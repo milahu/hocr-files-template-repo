@@ -94,12 +94,16 @@ def load_config(config_path=config_path, base_config=None):
             elif config.do_rotate == False:
                 config.scan_top_edge = "top"
 
-    assert config.scan_top_edge in ("inside", "top", "bottom"), f"config.scan_top_edge={config.scan_top_edge!r}"
+    assert config.scan_top_edge in ("inside", "top", "bottom", "outside"), f"config.scan_top_edge={config.scan_top_edge!r}"
 
     if not hasattrs(config, ("page_width_mm", "page_height_mm")):
         if hasattrs(config, ("scan_x", "scan_y")):
             # infer (page_width_mm, page_height_mm) for backward-compatibility with old configs
             if config.scan_top_edge == "inside":
+                # rotate by 90 degrees
+                config.page_width_mm = config.scan_y
+                config.page_height_mm = config.scan_x
+            elif config.scan_top_edge == "outside":
                 # rotate by 90 degrees
                 config.page_width_mm = config.scan_y
                 config.page_height_mm = config.scan_x
@@ -122,6 +126,12 @@ def load_config(config_path=config_path, base_config=None):
         config.scan_height_mm = config.unbinded_page_width_mm
         config.do_rotate = True
         config.rotate_odd, config.rotate_even = 270, 90
+    elif config.scan_top_edge == "outside":
+        # rare case: the physical outside edge is fed first into the scanner
+        config.scan_width_mm = config.page_height_mm
+        config.scan_height_mm = config.unbinded_page_width_mm
+        config.do_rotate = True
+        config.rotate_odd, config.rotate_even = 90, 270
     elif config.scan_top_edge in ("top", "bottom"):
         # rare case: the physical top or bottom edge is fed first into the scanner
         config.scan_width_mm = config.unbinded_page_width_mm
