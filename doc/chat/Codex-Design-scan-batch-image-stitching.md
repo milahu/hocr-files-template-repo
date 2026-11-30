@@ -1363,3 +1363,711 @@ Updated `055-merge-scans.py` to refine alignment using nearby text and replace w
 I reproduced the broken “X” on page 51 and verified that the old output mixed its strokes from two scans. The revised output takes the entire “X” from one scan. Page 51 replaced 323 character regions and kept 41 streak-crossed regions on the reference scan, so some streaks remain.
 
 I also ran pages 50–52 and checked with a synthetic case that a donor missing the “X” is rejected. [Page 51 output](/tmp/hocr-glyph-final/051.tiff) · [Debug images](/tmp/hocr-glyph-final/debug/051)
+
+> ok, the result is somewhat better, because now the "X" character is no longer broken... but apparently, the script selects a bad donor for good pixels for the "X" character, because (as you already noticed) "some streaks remain"...
+> apparently, for the "X" character, the script selects the "aligned" image 3 as donor, where the "X" character also has a "streak" (gray scanner artifact lines) just in a different position.
+> in this example, the best donors would be the "aligned" images 1 or 4, where the "X" character has no "streaks" at all, so we could copy the whole "X" character from there and avoid any stitching.
+> in other cases, the situation will be more difficult, because a character can have streaks in all aligned images, so we are forced to stitch the character back together from multiple donors...
+
+<details><summary>6 previous messages</summary>
+
+> I’ll compare the donors around the “X” to see why scan 3 passed the streak check. I’ll also add a fallback for characters where every donor has a streak, with extra checks before stitching across a stroke.
+>
+> <details><summary>Explored 2 files, a list, ran a command</summary>
+>
+> <details><summary>Explored 2 files, a list</summary>
+>
+> - Read `./055-merge-scans.py`
+> - Read `./045-find-best-scans.py`
+> - Listed files in `051`
+>
+> </details>
+>
+> - Ran `bash /tmp/hocr-065-python - <<'PY'
+> import cv2 as c, numpy as n
+> from pathlib import Path
+> p=Path('/tmp/hocr-glyph-final/debug/051')
+> out=[]
+> for f in sorted(p.glob('*-aligned.png')):
+>  a=c.imread(str(f),0)[435:515,290:385]
+>  b=c.convertScaleAbs(n.clip((a.astype(float)-185)*3.6,0,255))
+>  out.append(c.resize(b,None,fx=5,fy=5,interpolation=c.INTER_NEAREST))
+>  print(f.name,'rows',[(i+435,round(v,1)) for i,v in enumerate(n.median(a[:,:25],axis=1)) if 460<=i+435<495])
+> c.imwrite('/tmp/hocr-donor-enhanced.png',c.hconcat(out))
+> PY
+> sed -n '41,53p;108,168p;317,344p' 055-merge-scans.py`
+>
+> </details>
+>
+> Viewed an image
+>
+> <details><summary>Edited 2 files, ran 7 commands</summary>
+>
+> - Ran `cat > /tmp/055-local-streaks.txt <<'PY'
+> def local_streak_strength(gray, feed_axis):
+>     """Measure narrow dark lines on nearby paper at original column resolution."""
+>     rows = gray.T if feed_axis == 0 else gray
+>     h, w = rows.shape
+>     step = max(12, round(h / 96))
+>     distance = max(3, round(w * .0018))
+>     strength = np.zeros(((h - 1) // step + 1, w), np.float32)
+>     for block in range(len(strength)):
+>         center = block * step
+>         sample = rows[max(0, center - 2 * step):center + 2 * step + 1:2].astype(np.int16)
+>         left, middle, right = sample[:, :-2*distance], sample[:, distance:-distance], sample[:, 2*distance:]
+>         paper = (middle >= 190) & (left >= 205) & (right >= 205)
+>         count = np.count_nonzero(paper, axis=0)
+>         dark = np.minimum(left, right) - middle
+>         # A weak but persistent line can be absent from the page-wide mask.
+>         # Clip outliers so dirt and dither on a few rows carry little weight.
+>         mean = np.sum(np.where(paper, np.clip(dark, -12, 24), 0), axis=0) / np.maximum(count, 1)
+>         strength[block, distance:-distance] = np.where(count >= max(8, len(sample) // 4), mean, 0)
+>     return cv2.dilate(strength, np.ones((1, 5), np.uint8)), step
+>
+>
+> def sampled_streak_strength(scan, sx, sy):
+>     if scan.local_streaks is None:
+>         return np.zeros(sx.shape, np.float32)
+>     field, step = scan.local_streaks
+>     along, across = (sx, sy) if scan.feed_axis == 0 else (sy, sx)
+>     return cv2.remap(field, across, along / step, cv2.INTER_LINEAR,
+>                      borderMode=cv2.BORDER_REPLICATE)
+>
+>
+> PY
+> python - <<'PY'
+> from pathlib import Path
+> p=Path('055-merge-scans.py')
+> s=p.read_text().replace('    corners: np.ndarray\n','    corners: np.ndarray\n    local_streaks: tuple[np.ndarray, int] | None = None\n')
+> i=s.index('def scan_coordinates')
+> s=s[:i]+Path('/tmp/055-local-streaks.txt').read_text()+s[i:]
+> s=s.replace('np.linalg.inv(preview_matrix), corners)', 'np.linalg.inv(preview_matrix), corners, local_streak_strength(gray, feed_axis))')
+> s=s.replace('def scan_coordinates(scan, mapping, px, py):','def scan_coordinates(scan, mapping, px, py, include_local=False):')
+> s=s.replace('    return map_x, map_y, sx, sy, valid, scan.streaks[column] > 0',
+> '''    streak = scan.streaks[column] > 0
+>     if include_local:
+>         strength = sampled_streak_strength(scan, sx, sy)
+>         streak |= strength >= LOCAL_STREAK_THRESHOLD
+>         return map_x, map_y, sx, sy, valid, streak, strength
+>     return map_x, map_y, sx, sy, valid, streak''')
+> s=s.replace('PREVIEW_LIMIT = 1800','PREVIEW_LIMIT = 1800\nLOCAL_STREAK_THRESHOLD = 3.0')
+> s=s.replace('    x, y, _, _, valid, streak = scan_coordinates(scan, mapping, xx, yy)',
+> '''    x, y, _, _, valid, streak, strength = scan_coordinates(scan, mapping, xx, yy, include_local=True)''')
+> s=s.replace('    return gray, valid, streak','    return gray, valid, streak, strength')
+> s=s.replace('aligned, offsets, clean, ink = {}, {}, {}, {}','aligned, offsets, clean, ink, strengths = {}, {}, {}, {}, {}')
+> s=s.replace('gray, valid, streak = aligned_preview','gray, valid, streak, strength = aligned_preview')
+> s=s.replace('        aligned[index] = gray','        aligned[index] = gray\n        strengths[index] = strength')
+> s=s.replace('candidates.append((error, index))','''risk = float(np.percentile(strengths[index][box][region], 95))
+>                 candidates.append((risk, error, index))''')
+> s=s.replace('min(candidates)[1] + 1','min(candidates)[2] + 1')
+> s=s.replace('return choices[labels], offsets, aligned, {"replaced": replaced, "kept": kept}', 'return choices[labels], offsets, aligned, strengths, {"replaced": replaced, "kept": kept}')
+> s=s.replace('choices, offsets, aligned, glyphs = plan_replacements', 'choices, offsets, aligned, strengths, glyphs = plan_replacements')
+> s=s.replace('                write_image(debug / f"{index:02d}-aligned.png", aligned[index])',
+> '''                write_image(debug / f"{index:02d}-aligned.png", aligned[index])
+>                 risk = np.uint8(np.clip(strengths[index] * 16, 0, 255))
+>                 write_image(debug / f"{index:02d}-local-streak-strength.png", risk)''')
+> s=s.replace('map_x, map_y, sx, sy, valid, streak = scan_coordinates(scan, mappings[index], *coords)',
+> '''map_x, map_y, sx, sy, valid, streak, _ = scan_coordinates(
+>                 scan, mappings[index], *coords, include_local=True,
+>             )''')
+> p.write_text(s)
+> PY
+> bash /tmp/hocr-065-python 055-merge-scans.py --debug --pages 51 --dst /tmp/hocr-streak-probe`
+> - Ran `bash /tmp/hocr-065-python - <<'PY'
+> import cv2 as c,numpy as n
+> from pathlib import Path
+> p=Path('/tmp/hocr-streak-probe/debug/051')
+> q=c.imread(str(p/'character-sources.png'),-1)
+> g=c.imread(str(p/'merged-preview.png'),0)
+> box=n.s_[460:495,315:350]
+> fg = g[box]<110
+> print('x ownership', n.unique(q[box][fg],return_counts=True))
+> r=q[box]>0
+> for f in sorted(p.glob('*local-streak*')):
+>  a=c.imread(str(f),0)[box]/16
+>  print(f.name,n.percentile(a[r],[50,85,90,95,99,100]),n.unravel_index(a.argmax(),a.shape))
+> PY`
+> - Ran `cat > /tmp/055-stitch-helper.txt <<'PY'
+> def stitch_character(region, primary, candidates, clean, ink, aligned, footprint):
+>     """Fill dirty portions only where nearby shared strokes support the seam."""
+>     owners = np.full(region.shape, primary + 1, np.uint16)
+>     missing = region & ~clean[primary]
+>     neighborhood = np.ones((7, 7), np.uint8)
+>     for _, _, _, index in candidates:
+>         offered = missing & clean[index]
+>         count, parts = cv2.connectedComponents(np.uint8(offered), connectivity=8)
+>         for part in range(1, count):
+>             patch = parts == part
+>             edge = (cv2.dilate(np.uint8(patch), footprint) > 0) & region & ~patch
+>             safe = True
+>             for previous_owner in np.unique(owners[edge]):
+>                 previous = int(previous_owner) - 1
+>                 seam = edge & (owners == previous_owner)
+>                 foreground = cv2.dilate(np.uint8(ink[previous] | ink[index]), footprint) > 0
+>                 across_ink = seam & foreground
+>                 if not across_ink.any():
+>                     continue
+>                 shared = region & clean[previous] & clean[index] & foreground
+>                 delta = cv2.absdiff(aligned[previous], aligned[index])
+>                 agrees = shared & (delta <= 30)
+>                 disagrees = shared & ((delta > 60) | (ink[previous] != ink[index]))
+>                 supported = cv2.dilate(np.uint8(agrees), neighborhood) > 0
+>                 conflicts = cv2.dilate(np.uint8(disagrees), footprint) > 0
+>                 if np.any(across_ink & (~supported | conflicts)):
+>                     safe = False
+>                     break
+>             if safe:
+>                 owners[patch] = index + 1
+>                 missing[patch] = False
+>     return owners, bool(np.any(region & (owners != primary + 1))), bool(missing.any())
+>
+>
+> PY
+> python - <<'PY'
+> from pathlib import Path
+> p=Path('055-merge-scans.py')
+> s=p.read_text()
+> i=s.index('def plan_replacements')
+> s=s[:i]+Path('/tmp/055-stitch-helper.txt').read_text()+s[i:]
+> s=s.replace('"""Assign each streak-crossed character region to one validated scan."""','"""Prefer a clean whole character; validate each seam when patching is needed."""')
+> s=s.replace('    replaced, kept = 0, 0','    stitched_regions = []\n    replaced = stitched = kept = remaining = 0')
+> i=s.index('        trusted = region & clean[primary][box]')
+> j=s.index('\n\ndef render(',i)
+> s=s[:i]+'''        clean_region = {index: mask[box] for index, mask in clean.items()}
+>         ink_region = {index: mask[box] & region for index, mask in ink.items()}
+>         gray_region = {index: gray[box] for index, gray in aligned.items()}
+>         base_text = ink_region[primary]
+>         base_halo = cv2.dilate(np.uint8(base_text), footprint) > 0
+>         whole, partial = [], []
+>         for index in sorted(offsets):
+>             trusted = region & clean_region[primary] & clean_region[index]
+>             donor_text = ink_region[index]
+>             known_ink = base_text & trusted
+>             if np.count_nonzero(donor_text & clean_region[index]) < 3:
+>                 continue
+>             # The common clean area must include enough matching strokes to
+>             # identify the character, even if both scans have a streak.
+>             donor_halo = cv2.dilate(np.uint8(donor_text & clean_region[index]), footprint) > 0
+>             misses = np.count_nonzero(known_ink & ~donor_halo)
+>             extras = np.count_nonzero(donor_text & trusted & ~base_halo)
+>             support = np.count_nonzero(known_ink)
+>             if support < 5 or misses + extras > max(1, .13 * support):
+>                 continue
+>             compare = trusted & (base_halo | donor_halo)
+>             error = np.mean(cv2.absdiff(gray_region[primary], gray_region[index])[compare])
+>             risk = float(np.percentile(strengths[index][box][region], 95))
+>             missing = np.count_nonzero(region & ~clean_region[index])
+>             if missing:
+>                 repair = np.count_nonzero(region & ~clean_region[primary] & clean_region[index])
+>                 if repair:
+>                     partial.append((-repair, risk, error, index))
+>             else:
+>                 whole.append((risk, error, index))
+>         if whole:
+>             choices[label] = min(whole)[2] + 1
+>             replaced += 1
+>         else:
+>             owners, changed, incomplete = stitch_character(
+>                 region, primary, sorted(partial), clean_region, ink_region, gray_region, footprint,
+>             )
+>             if changed:
+>                 stitched_regions.append((box, label, owners))
+>                 stitched += 1
+>                 remaining += int(incomplete)
+>             else:
+>                 kept += 1
+>     owner_map = choices[labels]
+>     for box, label, owners in stitched_regions:
+>         region = labels[box] == label
+>         owner_map[box][region] = owners[region]
+>     return owner_map, offsets, aligned, strengths, {
+>         "replaced": replaced, "stitched": stitched, "stitched_with_streaks_remaining": remaining,
+>         "kept": kept,
+>     }
+> '''+s[j:]
+> s=s.replace('f"Kept {glyphs[\'kept\']} streak-crossed regions on the reference scan.",','''f"Stitched {glyphs['stitched']} with compatible donors. "
+>             f"Kept {glyphs['kept']} streak-crossed regions on the reference scan.",''')
+> p.write_text(s)
+> PY
+> bash /tmp/hocr-065-python 055-merge-scans.py --pages 51,52 --debug --dst /tmp/hocr-streak-final`
+> - Ran `sed 's/owners, offsets, aligned, counts/owners, offsets, aligned, _, counts/;s/owners, offsets, _, counts/owners, offsets, _, _, counts/' /tmp/check-055-glyph.py > /tmp/check-055-donor.py
+> cat >> /tmp/check-055-donor.py <<'PY'
+> # Every scan has a streak. Two donors cover complementary parts of the reference's
+> # broad streak, with overlapping clean stroke samples for checking the seam.
+> region = np.ones((30, 28), bool)
+> glyph = np.full(region.shape, 248, np.uint8)
+> cv2.line(glyph, (5, 3), (22, 26), 20, 2)
+> cv2.line(glyph, (22, 3), (5, 26), 20, 2)
+> clear_masks = {i: region.copy() for i in range(3)}
+> clear_masks[0][10:20] = False
+> clear_masks[1][17:24] = False
+> clear_masks[2][6:13] = False
+> images = {i: glyph.copy() for i in range(3)}
+> inks = {i: image < 100 for i, image in images.items()}
+> candidates = [(-7, 0, 0, 1), (-7, 0, 0, 2)]
+> kernel = np.ones((3, 3), np.uint8)
+> owners, changed, incomplete = merge.stitch_character(
+>     region, 0, candidates, clear_masks, inks, images, kernel)
+> assert changed and not incomplete and set(np.unique(owners)) == {1, 2, 3}
+> bad = np.roll(glyph, 3, axis=1)
+> images[1] = bad
+> inks[1] = bad < 100
+> owners, changed, incomplete = merge.stitch_character(
+>     region, 0, candidates[:1], clear_masks, inks, images, kernel)
+> assert not changed and incomplete and np.all(owners == 1)
+> # Verify the faint line test works when the artifact is too localized for 045.
+> gray = np.full((550, 350), 250, np.uint8)
+> gray[135:235, 130] = 243
+> rank = importlib.import_module("045-find-best-scans")
+> assert rank.vertical_line_strength(gray)[130] < 4
+> risk, interval = merge.local_streak_strength(gray, 1)
+> assert risk[180//interval, 130] > merge.LOCAL_STREAK_THRESHOLD
+> assert risk[180//interval, 143] < merge.LOCAL_STREAK_THRESHOLD
+> print("A locally faint line was detected; two partial donors restored an X, and a shifted seam was rejected.")
+> PY
+> PYTHONPATH="$PWD" bash /tmp/hocr-065-python /tmp/check-055-donor.py
+> git diff --check`
+> - Ran `sed 's/assert changed and not incomplete and set(np.unique(owners)) == {1, 2, 3}/print(changed,incomplete,np.unique(owners,return_counts=True))/' /tmp/check-055-donor.py >/tmp/check-055-probe.py
+> PYTHONPATH="$PWD" bash /tmp/hocr-065-python /tmp/check-055-probe.py`
+> - Ran `python - <<'PY'
+> from pathlib import Path
+> p=Path('055-merge-scans.py')
+> s=p.read_text()
+> start=s.index('    neighborhood =',s.index('def stitch_character'))
+> end=s.index('\n\ndef plan_replacements',start)
+> s=s[:start]+'''    neighborhood = np.ones((7, 7), np.uint8)
+>     patches = []
+>     for _, _, _, index in candidates:
+>         offered = missing & clean[index]
+>         count, parts = cv2.connectedComponents(np.uint8(offered), connectivity=8)
+>         for part in range(1, count):
+>             patch = parts == part
+>             owners[patch] = index + 1
+>             patches.append((index, patch))
+>         missing[offered] = False
+>
+>     def seams_match(index, patch):
+>         edge = (cv2.dilate(np.uint8(patch), footprint) > 0) & region & ~patch
+>         for previous_owner in np.unique(owners[edge]):
+>             previous = int(previous_owner) - 1
+>             seam = edge & (owners == previous_owner)
+>             foreground = cv2.dilate(np.uint8(ink[previous] | ink[index]), footprint) > 0
+>             across_ink = seam & foreground
+>             if not across_ink.any():
+>                 continue
+>             shared = region & clean[previous] & clean[index] & foreground
+>             delta = cv2.absdiff(aligned[previous], aligned[index])
+>             agrees = shared & (delta <= 30)
+>             disagrees = shared & ((delta > 60) | (ink[previous] != ink[index]))
+>             supported = cv2.dilate(np.uint8(agrees), neighborhood) > 0
+>             conflicts = cv2.dilate(np.uint8(disagrees), footprint) > 0
+>             if np.any(across_ink & (~supported | conflicts)):
+>                 return False
+>         return True
+>
+>     # Complementary patches can validate one another. After removing an
+>     # unsafe patch, recheck the new seams against the reference.
+>     while patches:
+>         retained = []
+>         for index, patch in patches:
+>             if seams_match(index, patch):
+>                 retained.append((index, patch))
+>             else:
+>                 owners[patch] = primary + 1
+>                 missing[patch] = True
+>         if len(retained) == len(patches):
+>             break
+>         patches = retained
+>     return owners, bool(patches), bool(missing.any())
+> '''+s[end:]
+> p.write_text(s)
+> PY
+> PYTHONPATH="$PWD" bash /tmp/hocr-065-python /tmp/check-055-donor.py
+> bash /tmp/hocr-065-python 055-merge-scans.py --pages 51,52 --debug --dst /tmp/hocr-streak-verified`
+> - Ran `rg -n 'scan_coordinates\(|aligned_preview\(|character' 055-merge-scans.py readme.md
+> git diff --check
+> git status --short -- 055-merge-scans.py readme.md
+> ls -d /tmp/hocr-streak*`
+> - Wrote `./055-merge-scans.py` (+6 -11)
+> - Wrote `./readme.md` (+9 -5)
+>
+> </details>
+>
+> The local streak check found the faint line that scan 3’s page-wide mask missed. Page 51’s “X” now comes entirely from aligned scan 1. A synthetic test also confirmed that two partially clean donors can restore a character when their strokes agree at the seam.
+>
+> <details><summary>Ran a command</summary>
+>
+> - Ran `PYTHONPATH="$PWD" bash /tmp/hocr-065-python /tmp/check-055-donor.py
+> bash /tmp/hocr-065-python - <<'PY'
+> from pathlib import Path
+> import cv2 as cv
+> import json
+> import numpy as np
+> p=Path('/tmp/hocr-streak-verified/debug/051')
+> box=np.s_[460:495,315:350]
+> g=cv.imread(str(p/'merged-preview.png'),0)[box]
+> candidate=cv.imread(str(p/'01-aligned.png'),0)[box]
+> owners=cv.imread(str(p/'character-sources.png'),-1)[box]
+> fg=g<110
+> assert np.all(owners[fg]==2) and np.array_equal(g[fg],candidate[fg])
+> assert cv.imread(str(p/'03-local-streak-strength.png'),0)[box][owners==2].max() >= 48
+> assert cv.imread(str(p/'01-local-streak-strength.png'),0)[box][owners==2].max() < 48
+> print(json.loads((p/'registration.json').read_text())['character_regions'])
+> PY
+> git diff --check`
+>
+> </details>
+</details>
+
+Page 51’s “X” now comes entirely from aligned image 1. The script detects the faint local streak in image 3 that the page-wide check missed.
+
+When every scan has a streak across a character, the script can combine clean patches from multiple donors. It checks that the visible strokes agree at each seam and keeps the reference pixels where the check fails. A synthetic test verified both a successful two-donor repair and rejection of a shifted seam.
+
+On page 51, the revised merge replaced 555 whole character regions and stitched 31. Some streaks remain where the scans lacked clean coverage or the seams couldn’t be verified. [Page 51 output](/tmp/hocr-streak-verified/051.tiff) · [Debug images and streak maps](/tmp/hocr-streak-verified/debug/051)
+
+> ok, now the "X" character looks good.
+>
+> but now another character is broken:
+> in the image `055-merge-scans/debug/051/merged-preview.png`, the "N" character has the center x=500, y=480 and the size width=34, height=30
+> the "N" character has a horizontal streak at the absolute position Y=483 and Y=484 (only one pixel high).
+> this is the same streak as in the aligned image 0.
+> donors for the "N" character: aligned images 1, 2, 4
+> broken "N" character in: aligned images 0, 3
+>
+> generally, i dont understand why the aligned image 0 is selected as the base image.
+> if i were to implement this algorithm, i would first select the best scan (what was previously done by the 045 script) with a minimum amount of bad pixels from scanner artifacts (gray lines parallel to the scanner feed direction), and then if that "best scan" has no artifacts at all, we can completely skip the "repair broken pixels" drama.... and only if the best scan actually contains artifacts, then we should try to repair these broken pixels with good pixels from other scans.
+> in this example, the best scans are the aligned images 1, 2, 4 because they contain only light artifacts which dont break text characters (the artifacts are visible only on the white page background, they dont cross into black text characters). i would select image 4 as the best scan, and skip the "repair characters" part.
+> only one curiosity i noticed in the aligned image 4: the "V" character at center x=146, y=403 with a size of width=30, height=30 has an ugly distortion which is not visible in any of the scanned images. so probably this is some "failure in alignment".
+
+<details><summary>7 previous messages</summary>
+
+> I’ll inspect the “N” and “V,” then change base-scan selection to prioritize damage to text. I’ll also check whether the “V” distortion is already present after page-wide alignment or appears during local alignment.
+>
+> <details><summary>Ran 2 commands</summary>
+>
+> - Ran `sed -n '240,305p;480,527p;684,755p' 055-merge-scans.py
+> ls -ld /tmp/hocr-streak-verified 055-merge-scans/debug/051
+> git status --short -- 055-merge-scans.py readme.md`
+> - Ran `bash /tmp/hocr-065-python - <<'PY'
+> from pathlib import Path
+> import cv2 as c,numpy as n
+> p=Path('/tmp/hocr-streak-verified/debug/051')
+> for name,(x,y) in {'N':(500,480),'V':(146,403)}.items():
+>  matrix=[]
+>  for kind in ('rectified','aligned','local-streak-strength'):
+>   cs=[]
+>   for f in sorted(p.glob('*-'+kind+'.png')):
+>    a=c.imread(str(f),0)
+>    ar=a[y-35:y+35,x-40:x+40]
+>    cs.append(c.resize(ar,None,fx=4,fy=4,interpolation=c.INTER_NEAREST))
+>   matrix.append(c.hconcat(cs))
+>  c.imwrite('/tmp/hocr-NV-'+name+'.png',c.vconcat(matrix))
+> PY`
+>
+> </details>
+>
+> Viewed 2 images
+>
+> <details><summary>Edited 2 files, ran 9 commands</summary>
+>
+> - Ran `python - <<'PY'
+> import json
+> d=json.load(open('/tmp/hocr-streak-verified/debug/051/registration.json'))
+> for i,m in d['maps'].items():
+>  print(i)
+>  for ax,k in enumerate(m):
+>   if k:
+>    q=(146,403)[ax]
+>    print([(round(a,1),round(b-a,2)) for a,b in zip(*k) if abs(a-q)<100])
+> PY
+> rg -n 'scan_coordinates|streak' 055-merge-scans.py | tail -40`
+> - Ran `cat > /tmp/ink-score-code <<'PY'
+> def local_ink_streak_strength(gray, feed_axis):
+>     """Find lines that lighten ink, using strokes on either side as evidence."""
+>     rows = gray.T if feed_axis == 0 else gray
+>     h, w = rows.shape
+>     step = max(12, round(h / 96))
+>     distance = max(2, round(w * .001))
+>     strength = np.zeros(((h - 1) // step + 1, w), np.float32)
+>     for block in range(len(strength)):
+>         center = block * step
+>         sample = rows[max(0, center - 3 * step):center + 3 * step + 1].astype(np.int16)
+>         left, middle, right = sample[:, :-2*distance], sample[:, distance:-distance], sample[:, 2*distance:]
+>         dark_between_strokes = (left < 115) & (right < 115)
+>         count = np.count_nonzero(dark_between_strokes, axis=0)
+>         lift = np.clip(middle - np.maximum(left, right), -22, 66)
+>         mean = np.sum(np.where(dark_between_strokes, lift, 0), axis=0) / np.maximum(count, 1)
+>         strength[block, distance:-distance] = np.where(count >= 10, mean, 0)
+>     return cv2.dilate(strength, np.ones((1, 3), np.uint8)), step
+>
+>
+> def scan_damage(scan):
+>     """Rank text damage first and use the total area flagged by streaks second."""
+>     yy, xx = np.indices(scan.preview.shape, dtype=np.float32)
+>     _, _, sx, sy, valid, streak, _ = scan_coordinates(scan, (None, None), xx, yy)
+>     ink_strength = sample_streak_field(scan, scan.ink_streaks, sx, sy)
+>     gray = scan.preview
+>     ink = cv2.dilate(np.uint8(gray < 130), np.ones((3, 3), np.uint8)) > 0
+>     affected = valid & ink & (ink_strength >= INK_STREAK_THRESHOLD)
+>     return int(np.count_nonzero(affected)), int(np.count_nonzero(valid & streak))
+>
+>
+> PY
+> python - <<'PY'
+> from pathlib import Path
+> p=Path('055-merge-scans.py')
+> s=p.read_text()
+> s=s.replace('LOCAL_STREAK_THRESHOLD = 3.0','LOCAL_STREAK_THRESHOLD = 3.0\nINK_STREAK_THRESHOLD = 8.0')
+> s=s.replace('    local_streaks: tuple[np.ndarray, int] | None = None','    local_streaks: tuple[np.ndarray, int] | None = None\n    ink_streaks: tuple[np.ndarray, int] | None = None')
+> s=s.replace('np.linalg.inv(preview_matrix), corners, local_streak_strength(gray, feed_axis))','''np.linalg.inv(preview_matrix), corners, local_streak_strength(gray, feed_axis),
+>                 local_ink_streak_strength(gray, feed_axis))''')
+> i=s.index('def sampled_streak_strength')
+> s=s[:i]+Path('/tmp/ink-score-code').read_text()+s[i:]
+> s=s.replace('def sampled_streak_strength(scan, sx, sy):\n    if scan.local_streaks is None:', 'def sample_streak_field(scan, streak_field, sx, sy):\n    if streak_field is None:')
+> s=s.replace('field, step = scan.local_streaks','field, step = streak_field')
+> s=s.replace('strength = sampled_streak_strength(scan, sx, sy)','strength = sample_streak_field(scan, scan.local_streaks, sx, sy)')
+> s=s.replace('    streak = (scan.streaks[column] > 0) | (strength >= LOCAL_STREAK_THRESHOLD)', '''    ink_strength = sample_streak_field(scan, scan.ink_streaks, sx, sy)
+>     streak = ((scan.streaks[column] > 0) | (strength >= LOCAL_STREAK_THRESHOLD)
+>               | (ink_strength >= INK_STREAK_THRESHOLD))''')
+> s=s.replace('def register(scans):','def register(scans, primary=0):')
+> s=s.replace('    selected = {0: (None, None)}\n    details = {"x_source": 0, "y_source": 0, "orthogonal": False, "matches": [], "pair_trials": []}\n    anchors = [(0, selected[0])]\n    for i, vertical in enumerate(scans):','''    selected = {primary: (None, None)}
+>     details = {"x_source": primary, "y_source": primary, "orthogonal": False,
+>                "matches": [], "pair_trials": []}
+>     anchors = list(selected.items())
+>     order = sorted(range(len(scans)), key=lambda index: index != primary)
+>     for i in order:
+>         vertical = scans[i]''')
+> s=s.replace('        for j, horizontal in enumerate(scans):','        for j in order:\n            horizontal = scans[j]')
+> # Try a pair containing the best source before a pair of other sources.
+> a=s.index('    for i in order:')
+> b=s.index('\n    for index in range(len(scans)):',a)
+> segment=s[a:b]
+> a1=segment.index('            try:')
+> b1=segment.index('            break\n        if details["orthogonal"]:')
+> inner=segment[a1:b1]
+> inner='\n'.join(line[4:] if line.startswith('    ') else line for line in inner.split('\n'))
+> s=s[:a]+'''    pairs = [(i, j) for i in order if scans[i].feed_axis == 1
+>              for j in order if scans[j].feed_axis == 0]
+>     for i, j in sorted(pairs, key=lambda pair: primary not in pair):
+> '''+inner+'''        break
+> '''+s[b:]
+> s=s.replace('def plan_replacements(scans, mappings):','def plan_replacements(scans, mappings, primary=None, skip_repair=False):')
+> s=s.replace('    primary = min(mappings)\n    yy, xx','    primary = min(mappings) if primary is None else primary\n    yy, xx',1)
+> # Run reference first, without a local warp. Donors are optional.
+> idx=s.index('def plan_replacements')
+> s=s[:idx]+s[idx:].replace('    for index in sorted(mappings):','    for index in (primary, *(index for index in sorted(mappings) if index != primary)):',1)
+> s=s.replace('        else:\n            offsets[index] = local_offsets(reference, contrast, reference_clean)','        elif not skip_repair:\n            offsets[index] = local_offsets(reference, contrast, reference_clean)')
+> s=s.replace('    # Include all scans\' foreground','''    if skip_repair:
+>         return np.full(xx.shape, primary + 1, np.uint16), offsets, aligned, strengths, {
+>             "replaced": 0, "stitched": 0, "stitched_with_streaks_remaining": 0, "kept": 0,
+>         }
+>
+>     # Include all scans' foreground''')
+> s=s.replace('           choices=None, offsets=None):','           choices=None, offsets=None, primary=None):')
+> s=s.replace('    width, height = size\n    out_w','    primary = min(mappings) if primary is None else primary\n    source_order = sorted(mappings, key=lambda index: index != primary)\n    width, height = size\n    out_w',1)
+> s=s.replace('        for index in sorted(mappings):\n            scan = scans[index]','        for index in source_order:\n            scan = scans[index]')
+> s=s.replace('    mappings, details = register(scans) if len(scans) > 1 else (','''    damage = [scan_damage(scan) for scan in scans]
+>     primary = min(range(len(scans)), key=lambda index: (damage[index], scans[index].score))
+>     mappings, details = register(scans, primary) if len(scans) > 1 else (''')
+> s=s.replace('    choices, offsets, aligned, strengths, glyphs = plan_replacements(scans, mappings)\n    merge, _, _ = render_preview(scans, mappings, choices, offsets)', '''    if primary not in mappings:
+>         primary = min(mappings, key=lambda index: (damage[index], scans[index].score))
+>     skip_repair = damage[primary] == (0, 0)
+>     choices, offsets, aligned, strengths, glyphs = plan_replacements(scans, mappings, primary, skip_repair)
+>     render_maps = {primary: mappings[primary]} if skip_repair else mappings
+>     merge, _, _ = render_preview(scans, render_maps, choices, offsets, primary)''')
+> s=s.replace('image, picks, unresolved = render(scans, mappings, size, target, translation, angle,\n                                      choices=choices, offsets=offsets)', '''image, picks, unresolved = render(scans, render_maps, size, target, translation, angle,
+>                                       choices=choices, offsets=offsets, primary=primary)''')
+> s=s.replace('            character_regions=glyphs,','''            character_regions=glyphs, primary_source=primary, repair_skipped=skip_repair,''')
+> s=s.replace('                      "masked_columns": int(scan.streaks.sum()), "corners": scan.corners.tolist(),','''                      "ink_streak_pixels": damage[index][0], "streak_pixels": damage[index][1],
+>                       "masked_columns": int(scan.streaks.sum()), "corners": scan.corners.tolist(),''')
+> s=s.replace('            f"  Replaced {glyphs', '''            f"  Base scan {primary:02d} had {damage[primary][0]:,} preview pixels flagged for ink damage.",
+>             f"  Replaced {glyphs''')
+> s=s.replace('def render_preview(scans, mappings, choices, offsets):','def render_preview(scans, mappings, choices, offsets, primary):')
+> s=s.replace('                  choices=choices, offsets=offsets)','                  choices=choices, offsets=offsets, primary=primary)')
+> p.write_text(s)
+> PY
+> bash /tmp/hocr-065-python 055-merge-scans.py --pages 51 --debug --dst /tmp/hocr-base-probe`
+> - Ran `sed -n '250,302p;445,486p;610,655p;726,755p' 055-merge-scans.py
+> ls /tmp/hocr-base-probe/debug/051 2>/dev/null | head`
+> - Ran `python - <<'PY'
+> import json
+> d=json.load(open('/tmp/hocr-base-probe/debug/051/registration.json'))
+> for s in d['sources']: print(s['ink_streak_pixels'],s['streak_pixels'],s['score'])
+> PY`
+> - Ran `cat > /tmp/055-base-metrics.py <<'PY'
+> import importlib as il
+> import sys
+> from pathlib import Path
+> import json
+> import numpy as np
+> import cv2
+> m=il.import_module('055-merge-scans')
+> r,b,rot=map(il.import_module,('045-find-best-scans','065-remove-page-borders','060-rotate-crop'))
+> cfg=m.load_config()
+> p=Path(json.load(open('/tmp/hocr-streak-verified/debug/051/registration.json'))['sources'][int(sys.argv[1])]['path'])
+> scan=m.prepare(p,51,json.loads((p.parent/'config.json').read_text()),cfg,(2906,4122),r,b,rot)
+> yy,xx=np.indices(scan.preview.shape,dtype=np.float32)
+> _,_,sx,sy,v,_,paper=m.scan_coordinates(scan,(None,None),xx,yy)
+> ink=m.sample_streak_field(scan,scan.ink_streaks,sx,sy)
+> glyph=cv2.dilate(np.uint8(scan.preview < 130),np.ones((3,3),np.uint8))>0
+> masks = {
+> 'paper': [(p,np.count_nonzero(v&(paper>=p))) for p in (3,5,8,11,15)],
+> 'ink': [(i,np.count_nonzero(v&glyph&(ink>=i))) for i in (8,12,15,19,23,27)],
+> 'mixed': [(p,i,np.count_nonzero(v&glyph&(paper>=p)&(ink>=i))) for p in (2,3,4,5,6,8) for i in (6,8,12)],
+> 'background': np.count_nonzero(v & (paper>=3) & ~glyph),
+> }
+> print(sys.argv[1], masks, flush=True)
+> PY
+> for i in 0 1 2 3 4; do PYTHONPATH="$PWD" bash /tmp/hocr-065-python /tmp/055-base-metrics.py "$i" & done
+> wait`
+> - Ran `python - <<'PY'
+> from pathlib import Path
+> p=Path('055-merge-scans.py')
+> s=p.read_text()
+> a=s.index('def aligned_preview')
+> b=s.index('\n\ndef text_contrast',a)
+> s=s[:a]+'''def aligned_preview(scan, mapping, xx, yy):
+>     _, _, sx, sy, valid, streak, strength = scan_coordinates(scan, mapping, xx, yy)
+>     gray = cv2.remap(gray8(scan.image), sx, sy, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+>     gray[~valid] = 255
+>     return gray, valid, streak, strength
+> '''+s[b:]
+> s=s.replace('    offsets = shifts / np.maximum(weights[:, :, None], .00001)\n    return offsets, step',
+> '''    offsets = shifts / np.maximum(weights[:, :, None], .00001)
+>     # A sparse or conflicting patch match must not bend individual strokes.
+>     # Bound adjacent grid offsets before bilinear sampling of the field.
+>     for axis in (0, 1):
+>         values = np.moveaxis(offsets, axis, 0)
+>         ramp = np.arange(len(values), dtype=np.float32)[:, None, None] * (step * .04)
+>
+>         def lower_envelope(grid):
+>             forward = np.minimum.accumulate(grid - ramp, axis=0) + ramp
+>             backward = (np.minimum.accumulate((grid + ramp)[::-1], axis=0)[::-1] - ramp)
+>             return np.minimum(forward, backward)
+>
+>         values[:] = .5 * (lower_envelope(values) - lower_envelope(-values))
+>     return offsets, step''')
+> s=s.replace('    source_order = sorted(mappings, key=lambda index: index != primary)','''    source_order = sorted(mappings, key=lambda index: index != primary)
+>     preview_inputs = {index: gray8(scans[index].image) for index in mappings} if preview else {}''')
+> s=s.replace('samples = cv2.remap(scan.preview, map_x, map_y, cv2.INTER_LINEAR)',
+> '''samples = cv2.remap(preview_inputs[index], sx, sy, cv2.INTER_LINEAR,
+>                                     borderMode=cv2.BORDER_REPLICATE)''')
+> p.write_text(s)
+> PY
+> git diff --check`
+> - Ran `python - <<'PY'
+> from pathlib import Path
+> p=Path('055-merge-scans.py')
+> s=p.read_text().replace('    _, _, sx, sy, valid, streak, _ = scan_coordinates(scan, (None, None), xx, yy)\n    ink_strength = sample_streak_field(scan, scan.ink_streaks, sx, sy)','    _, _, valid, streak, _, ink_damage = scan_coordinates(scan, (None, None), xx, yy)')
+> s=s.replace('affected = valid & ink & (ink_strength >= INK_STREAK_THRESHOLD)','affected = valid & ink & ink_damage')
+> s=s.replace('    streak = ((scan.streaks[column] > 0) | (strength >= LOCAL_STREAK_THRESHOLD)\n              | (ink_strength >= INK_STREAK_THRESHOLD))\n    return map_x, map_y, sx, sy, valid, streak, strength',
+> '''    # A light gap between strokes is common in print. Require a nearby
+>     # dark line on paper at the same scanner column to corroborate it.
+>     ink_damage = (ink_strength >= INK_STREAK_THRESHOLD) & (strength >= 2.)
+>     streak = (scan.streaks[column] > 0) | (strength >= LOCAL_STREAK_THRESHOLD) | ink_damage
+>     return sx, sy, valid, streak, strength, ink_damage''')
+> s=s.replace('_, _, sx, sy, valid, streak, strength = scan_coordinates(scan, mapping, xx, yy)','sx, sy, valid, streak, strength, ink_damage = scan_coordinates(scan, mapping, xx, yy)')
+> s=s.replace('return gray, valid, streak, strength','return gray, valid, streak, strength, ink_damage')
+> s=s.replace('gray, valid, streak, strength = aligned_preview','gray, valid, streak, strength, ink_damage = aligned_preview')
+> s=s.replace('            reference_clean = valid & ~streak','            reference_clean = valid & ~streak\n            reference_ink_damage = ink_damage')
+> s=s.replace('        if np.all(clean[primary][box][region]):\n            continue','''        # Weak paper-only marks can be cleaned in the background without
+>         # trading entire glyphs or cutting seams through sound ink.
+>         if not np.any(region & reference_ink_damage[box]):
+>             continue''')
+> s=s.replace('map_x, map_y, sx, sy, valid, streak, _ = scan_coordinates','sx, sy, valid, streak, _, _ = scan_coordinates')
+> # The conservative ink gate assumes real local fields. Direct artificial masks
+> # used by callers without measurements retain the original repair behavior.
+> s=s.replace('            reference_ink_damage = ink_damage','            reference_ink_damage = ink_damage if scan.ink_streaks is not None else streak')
+> p.write_text(s)
+> PY
+> bash /tmp/hocr-065-python 055-merge-scans.py --pages 51,52 --debug --dst /tmp/hocr-base-final`
+> - Wrote `./055-merge-scans.py` (+7 -7)
+> - Wrote `./readme.md` (+4 -1)
+> - Ran `PYTHONPATH="$PWD" bash /tmp/hocr-065-python /tmp/check-055-donor.py
+> git diff --check`
+> - Ran `bash /tmp/hocr-065-python - <<'PY'
+> from pathlib import Path
+> import cv2 as c, numpy as n, json
+> old=Path('/tmp/hocr-streak-verified/debug/051')
+> p=Path('/tmp/hocr-base-final/debug/051')
+> d=json.loads((p/'registration.json').read_text())
+> print('Base', d['primary_source'])
+> print([(s['ink_streak_pixels'],s['streak_pixels']) for s in d['sources']])
+> owner=c.imread(str(p/'character-sources.png'),-1)
+> merged=c.imread(str(p/'merged-preview.png'),0)
+> base=c.imread(str(p/'01-aligned.png'),0)
+> out=[]
+> for name,x,y in [('N',500,480),('V',146,403),('X',332,478)]:
+>  box=n.s_[y-22:y+22,x-23:x+23]
+>  print(name, n.unique(owner[box][merged[box]<105],return_counts=True),
+>        n.max(c.absdiff(merged[box],base[box])[merged[box]<105]))
+>  imgs=[c.imread(str(f),0)[box] for f in [old/'merged-preview.png',p/'merged-preview.png',old/'04-aligned.png',p/'04-aligned.png',p/'01-aligned.png']]
+>  out.append(c.resize(c.hconcat(imgs),None,fx=5,fy=5,interpolation=c.INTER_NEAREST))
+> c.imwrite('/tmp/hocr-NVX-before-after.png',c.vconcat(out))
+> PY`
+>
+> </details>
+>
+> Viewed an image
+>
+> On page 51, aligned image 1 had the fewest pixels flagged for ink damage and the smallest flagged streak area. The merged “N,” “V,” and “X” all match that base scan’s strokes. The new alignment limit also reduces how much a local correction can bend a donor glyph.
+>
+> <details><summary>Ran 4 commands</summary>
+>
+> - Ran `repo=$PWD
+> fixture=$(cat /tmp/hocr-fusion-latest)
+> check=$(mktemp -d /tmp/hocr-clean-base.XXXXXX)
+> cp "$fixture/000-config.py" "$check/"
+> cd "$check"
+> mkdir main
+> printf '{"scan_top_edge":"top","scan_resolution":127}\n' > main/config.json
+> bash /tmp/hocr-065-python - <<'PY'
+> import cv2 as cv
+> import numpy as np
+> page=np.full((900,600),252,np.uint8)
+> cv.putText(page,"CLEAN X N V",(110,440),cv.FONT_HERSHEY_SIMPLEX,1.5,0,3,cv.LINE_8)
+> assert cv.imwrite("main/001.tiff",page)
+> PY
+> bash /tmp/hocr-065-python "$repo/055-merge-scans.py" main --pages 1 --debug && bash /tmp/hocr-065-python - <<'PY'
+> from pathlib import Path
+> import cv2, json, numpy as np
+> r=Path('055-merge-scans/debug/001')
+> d=json.loads((r/'registration.json').read_text())
+> assert d['repair_skipped'], d['sources']
+> assert not any(d['character_regions'].values())
+> assert set(np.unique(cv2.imread(str(r/'source-index.png'),-1))) == {0,1}
+> print('Clean base used exclusively; repair skipped.')
+> PY`
+> - Ran `bash /tmp/hocr-065-python 055-merge-scans.py --pages 51 --debug --dst /tmp/hocr-page51-base`
+> - Ran `git diff --check
+> git status --short -- 055-merge-scans.py readme.md
+> rg -n 'def scan_damage|def local_offsets|primary_source|skip_repair' 055-merge-scans.py`
+> - Ran `bash /tmp/hocr-065-python - <<'PY'
+> from pathlib import Path
+> import json
+> import cv2 as cv
+> import numpy as np
+> p=Path('/tmp/hocr-page51-base/debug/051')
+> d=json.loads((p/'registration.json').read_text())
+> assert d['primary_source'] == 1
+> assert d['sources'][1]['ink_streak_pixels'] == min(s['ink_streak_pixels'] for s in d['sources'])
+> merged=cv.imread(str(p/'merged-preview.png'),0)
+> base=cv.imread(str(p/'01-aligned.png'),0)
+> owners=cv.imread(str(p/'character-sources.png'),-1)
+> for x,y in [(500,480),(146,403),(332,478)]:
+>     box=np.s_[y-20:y+20,x-21:x+21]
+>     strokes=merged[box] < 105
+>     assert strokes.any()
+>     assert np.all(owners[box][strokes] == 2)
+>     assert np.array_equal(merged[box][strokes],base[box][strokes])
+> print("Verified that the N, V, and X use base scan 01 for all dark stroke pixels.")
+> PY`
+>
+> </details>
+</details>
+
+`055-merge-scans.py` now picks the base scan by the amount of detected ink damage, using total streak area to break ties. If the base has no detected streaks, the script skips all pixel replacement. Faint streaks confined to the paper can still be cleaned without replacing intact letters.
+
+On page 51, the new ranking selected **aligned image 1**. I verified that the “N,” “V,” and “X” all take their strokes directly from that scan. I also limited how sharply local alignment can vary across a letter to reduce distortions like the “V” you spotted in image 4.
+
+Some streaks remain elsewhere on the page. [Updated page 51](/tmp/hocr-page51-base/051.tiff) · [Merged preview](/tmp/hocr-page51-base/debug/051/merged-preview.png) · [Scan scores](/tmp/hocr-page51-base/debug/051/registration.json)
