@@ -28,7 +28,6 @@ src = Path("040-scan-pages")
 src = Path("045-find-best-scans")
 
 dst = Path(Path(__file__).stem)
-dst.mkdir(parents=True, exist_ok=True)
 
 
 # --- Settings ----------------------------------------------------------------
@@ -132,6 +131,7 @@ def try_process_image(*args):
 
 # --- Parallel execution ------------------------------------------------------
 def main():
+    dst.mkdir(parents=True, exist_ok=True)
     t1 = time.time()
     images = sorted(src.glob(f"*.{config.scan_format}"))
     if not images:
