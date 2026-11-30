@@ -554,10 +554,15 @@ def main():
                      "BLIS_NUM_THREADS", "VECLIB_MAXIMUM_THREADS"):
         os.environ[variable] = "1"
     failed = False
+    tqdm_kwargs = dict(
+        total=len(pages),
+        ncols=80,
+        unit="page",
+    )
     with (
         ProcessPoolExecutor(max_workers=num_workers, mp_context=get_context("spawn"),
                             initializer=init_worker, initargs=(metadata,)) as executor,
-        tqdm(total=len(pages), desc="Processing scans", unit="page", dynamic_ncols=True) as progress,
+        tqdm(**tqdm_kwargs) as progress,
     ):
         futures = {}
         for page, candidates in pages.items():
