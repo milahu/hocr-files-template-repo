@@ -129,7 +129,7 @@ def prepare(path, page, metadata, config, size, ranking, borders, rotate_crop):
     if trimmed.shape[0] >= .95 * float(feed_mm) * dpi / 25.4:
         image = image[:len(trimmed)]
         raw_gray = trimmed
-    score = ranking.score_image(path, raw_gray)["score"]
+    score = ranking.score_image(path, gray=raw_gray)["score"]
     strength = ranking.vertical_line_strength(raw_gray)
     # Widen the mask to cover the interpolation footprint around a streak.
     streaks = cv2.dilate(np.uint8(strength[None, :] >= 4), np.ones((1, 5), np.uint8))

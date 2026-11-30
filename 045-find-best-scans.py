@@ -123,16 +123,17 @@ def load_gray(path):
     return np.clip(gray, 0, 255).astype(np.uint8)
 
 
-def vertical_line_score(gray):
-    """Measure persistent dark streaks at the scan's original column resolution."""
+def vertical_line_strength(gray):
+    """Measure persistent dark streak strength per column at scan resolution."""
     h, w = gray.shape
     # Look past the streak on both sides. Requiring both neighbors to be
     # lighter suppresses one-sided edges such as the edge of the paper.
     offset = max(2, round(w * 0.004))
     bx = max(offset, int(w * BORDER_RATIO))
     by = int(h * BORDER_RATIO)
+    strength = np.zeros(w)
     if 2 * bx >= w:
-        return 0.0
+        return strength
 
     # Sample rows without resampling columns, so even a one-pixel line survives.
     row_step = max(1, h // 1000)
@@ -144,11 +145,16 @@ def vertical_line_score(gray):
     # Require darkness in roughly a third of the rows so streaks that fade
     # along the page still count. Discount small fluctuations and sum the
     # squared contrast so both darker and wider streaks contribute more.
-    strength = np.maximum(np.percentile(darkness, 65, axis=0) - 2, 0)
-    return float(np.sum(strength ** 2) / w)
+    strength[bx:w - bx] = np.maximum(np.percentile(darkness, 65, axis=0) - 2, 0)
+    return strength
 
 
-def score_image(path):
+def vertical_line_score(gray):
+    strength = vertical_line_strength(gray)
+    return float(np.mean(strength ** 2))
+
+
+def score_image(path, *, gray=None):
     """
     Calculate explainable image-quality metrics; lower total score is better.
 
@@ -162,7 +168,8 @@ def score_image(path):
     contrast:
         Penalizes very low grayscale standard deviation slightly.
     """
-    gray = load_gray(path)
+    if gray is None:
+        gray = load_gray(path)
     original_h, original_w = gray.shape
     vertical_lines = vertical_line_score(gray)
 
