@@ -21,6 +21,7 @@ from _shared import PageFilter, filename_of_page, load_config
 
 EDGES = ("top", "right", "bottom", "left")
 PREVIEW_LIMIT = 1800
+LOCAL_STREAK_THRESHOLD = 3.0
 
 
 def gray8(image):
@@ -48,6 +49,7 @@ class Scan:
     valid: np.ndarray
     preview_to_image: np.ndarray
     corners: np.ndarray
+    local_streaks: tuple[np.ndarray, int] | None = None
 
 
 def page_corners(gray, cropped_edge, dims, borders):
@@ -163,7 +165,7 @@ def prepare(path, page, metadata, config, size, ranking, borders, rotate_crop):
     valid = preview[:, :, 3].copy()
     preview = np.where(valid >= 250, preview[:, :, 0], 255).astype(np.uint8)
     return Scan(path, image, score, feed_axis, streaks, preview, valid,
-                np.linalg.inv(preview_matrix), corners)
+                np.linalg.inv(preview_matrix), corners, local_streak_strength(gray, feed_axis))
 
 
 def matched_points(first, second):
@@ -314,6 +316,36 @@ def registration_mask(scan):
                      borderType=cv2.BORDER_CONSTANT, borderValue=0)
 
 
+def local_streak_strength(gray, feed_axis):
+    """Measure narrow dark lines on nearby paper at original column resolution."""
+    rows = gray.T if feed_axis == 0 else gray
+    h, w = rows.shape
+    step = max(12, round(h / 96))
+    distance = max(3, round(w * .0018))
+    strength = np.zeros(((h - 1) // step + 1, w), np.float32)
+    for block in range(len(strength)):
+        center = block * step
+        sample = rows[max(0, center - 2 * step):center + 2 * step + 1:2].astype(np.int16)
+        left, middle, right = sample[:, :-2*distance], sample[:, distance:-distance], sample[:, 2*distance:]
+        paper = (middle >= 190) & (left >= 205) & (right >= 205)
+        count = np.count_nonzero(paper, axis=0)
+        dark = np.minimum(left, right) - middle
+        # A weak but persistent line can be absent from the page-wide mask.
+        # Clip outliers so dirt and dither on a few rows carry little weight.
+        mean = np.sum(np.where(paper, np.clip(dark, -12, 24), 0), axis=0) / np.maximum(count, 1)
+        strength[block, distance:-distance] = np.where(count >= max(8, len(sample) // 4), mean, 0)
+    return cv2.dilate(strength, np.ones((1, 5), np.uint8)), step
+
+
+def sampled_streak_strength(scan, sx, sy):
+    if scan.local_streaks is None:
+        return np.zeros(sx.shape, np.float32)
+    field, step = scan.local_streaks
+    along, across = (sx, sy) if scan.feed_axis == 0 else (sy, sx)
+    return cv2.remap(field, across, along / step, cv2.INTER_LINEAR,
+                     borderMode=cv2.BORDER_REPLICATE)
+
+
 def scan_coordinates(scan, mapping, px, py):
     map_x, map_y = [
         np.float32(interpolate(values, *axis)) if axis is not None else values
@@ -328,14 +360,16 @@ def scan_coordinates(scan, mapping, px, py):
     valid &= (sx >= -.001) & (sx <= w - .999) & (sy >= -.001) & (sy <= h - .999)
     transverse = sy if scan.feed_axis == 0 else sx
     column = np.clip(np.rint(transverse).astype(int), 0, len(scan.streaks) - 1)
-    return map_x, map_y, sx, sy, valid, scan.streaks[column] > 0
+    strength = sampled_streak_strength(scan, sx, sy)
+    streak = (scan.streaks[column] > 0) | (strength >= LOCAL_STREAK_THRESHOLD)
+    return map_x, map_y, sx, sy, valid, streak, strength
 
 
 def aligned_preview(scan, mapping, xx, yy):
-    x, y, _, _, valid, streak = scan_coordinates(scan, mapping, xx, yy)
+    x, y, _, _, valid, streak, strength = scan_coordinates(scan, mapping, xx, yy)
     gray = cv2.remap(scan.preview, x, y, cv2.INTER_LINEAR, borderValue=255)
     gray[~valid] = 255
-    return gray, valid, streak
+    return gray, valid, streak, strength
 
 
 def text_contrast(gray):
@@ -394,24 +428,75 @@ def shifted(offsets, px, py):
     return px + delta[:, :, 0], py + delta[:, :, 1]
 
 
+def stitch_character(region, primary, candidates, clean, ink, aligned, footprint):
+    """Fill dirty portions only where nearby shared strokes support the seam."""
+    owners = np.full(region.shape, primary + 1, np.uint16)
+    missing = region & ~clean[primary]
+    neighborhood = np.ones((7, 7), np.uint8)
+    patches = []
+    for _, _, _, index in candidates:
+        offered = missing & clean[index]
+        count, parts = cv2.connectedComponents(np.uint8(offered), connectivity=8)
+        for part in range(1, count):
+            patch = parts == part
+            owners[patch] = index + 1
+            patches.append((index, patch))
+        missing[offered] = False
+
+    def seams_match(index, patch):
+        edge = (cv2.dilate(np.uint8(patch), footprint) > 0) & region & ~patch
+        for previous_owner in np.unique(owners[edge]):
+            previous = int(previous_owner) - 1
+            seam = edge & (owners == previous_owner)
+            foreground = cv2.dilate(np.uint8(ink[previous] | ink[index]), footprint) > 0
+            across_ink = seam & foreground
+            if not across_ink.any():
+                continue
+            shared = region & clean[previous] & clean[index] & foreground
+            delta = cv2.absdiff(aligned[previous], aligned[index])
+            agrees = shared & (delta <= 30)
+            disagrees = shared & ((delta > 60) | (ink[previous] != ink[index]))
+            supported = cv2.dilate(np.uint8(agrees), neighborhood) > 0
+            conflicts = cv2.dilate(np.uint8(disagrees), footprint) > 0
+            if np.any(across_ink & (~supported | conflicts)):
+                return False
+        return True
+
+    # Complementary patches can validate one another. After removing an
+    # unsafe patch, recheck the new seams against the reference.
+    while patches:
+        retained = []
+        for index, patch in patches:
+            if seams_match(index, patch):
+                retained.append((index, patch))
+            else:
+                owners[patch] = primary + 1
+                missing[patch] = True
+        if len(retained) == len(patches):
+            break
+        patches = retained
+    return owners, bool(patches), bool(missing.any())
+
+
 def plan_replacements(scans, mappings):
-    """Assign each streak-crossed character region to one validated scan."""
+    """Prefer a clean whole character; validate each seam when patching is needed."""
     primary = min(mappings)
     yy, xx = np.indices(scans[primary].preview.shape, dtype=np.float32)
-    aligned, offsets, clean, ink = {}, {}, {}, {}
+    aligned, offsets, clean, ink, strengths = {}, {}, {}, {}, {}
     footprint = np.ones((3, 3), np.uint8)
     for index in sorted(mappings):
         scan, mapping = scans[index], mappings[index]
-        gray, valid, streak = aligned_preview(scan, mapping, xx, yy)
+        gray, valid, streak, strength = aligned_preview(scan, mapping, xx, yy)
         contrast = text_contrast(gray)
         if index == primary:
             reference = contrast
             reference_clean = valid & ~streak
         else:
             offsets[index] = local_offsets(reference, contrast, reference_clean)
-            gray, valid, streak = aligned_preview(scan, mapping, *shifted(offsets[index], xx, yy))
+            gray, valid, streak, strength = aligned_preview(scan, mapping, *shifted(offsets[index], xx, yy))
             contrast = text_contrast(gray)
         aligned[index] = gray
+        strengths[index] = strength
         clean[index] = cv2.erode(np.uint8(valid & ~streak), footprint,
                                  borderType=cv2.BORDER_CONSTANT, borderValue=0).astype(bool)
         ink[index] = (contrast > 24) & (gray < 206) & valid
@@ -427,7 +512,8 @@ def plan_replacements(scans, mappings):
     count, labels, boxes, _ = cv2.connectedComponentsWithStats(regions, connectivity=8)
     choices = np.full(count, primary + 1, np.uint16)
     choices[0] = 0
-    replaced, kept = 0, 0
+    stitched_regions = []
+    replaced = stitched = kept = remaining = 0
     for label, (x, y, w, h, _) in enumerate(boxes[1:], start=1):
         box = np.s_[y:y+h, x:x+w]
         region = labels[box] == label
@@ -438,34 +524,57 @@ def plan_replacements(scans, mappings):
         if w > 130 or h > 95:
             kept += 1
             continue
-        trusted = region & clean[primary][box]
-        base_text = ink[primary][box]
-        # Compare shapes only where the reference has no streak. Allow a
-        # one-pixel sampling difference, but reject a misplaced stroke.
+        clean_region = {index: mask[box] for index, mask in clean.items()}
+        ink_region = {index: mask[box] & region for index, mask in ink.items()}
+        gray_region = {index: gray[box] for index, gray in aligned.items()}
+        base_text = ink_region[primary]
         base_halo = cv2.dilate(np.uint8(base_text), footprint) > 0
-        candidates = []
+        whole, partial = [], []
         for index in sorted(offsets):
-            if not np.all(clean[index][box][region]):
-                continue
-            donor_text = ink[index][box] & region
+            trusted = region & clean_region[primary] & clean_region[index]
+            donor_text = ink_region[index]
             known_ink = base_text & trusted
-            if np.count_nonzero(donor_text) < 3:
+            if np.count_nonzero(donor_text & clean_region[index]) < 3:
                 continue
-            donor_halo = cv2.dilate(np.uint8(donor_text), footprint) > 0
+            # The common clean area must include enough matching strokes to
+            # identify the character, even if both scans have a streak.
+            donor_halo = cv2.dilate(np.uint8(donor_text & clean_region[index]), footprint) > 0
             misses = np.count_nonzero(known_ink & ~donor_halo)
             extras = np.count_nonzero(donor_text & trusted & ~base_halo)
             support = np.count_nonzero(known_ink)
-            if support >= 5 and misses + extras <= max(1, .13 * support):
-                # Prefer the best photometric agreement on trusted pixels.
-                compare = trusted & (base_halo | donor_halo)
-                error = np.mean(cv2.absdiff(aligned[primary][box], aligned[index][box])[compare])
-                candidates.append((error, index))
-        if candidates:
-            choices[label] = min(candidates)[1] + 1
+            if support < 5 or misses + extras > max(1, .13 * support):
+                continue
+            compare = trusted & (base_halo | donor_halo)
+            error = np.mean(cv2.absdiff(gray_region[primary], gray_region[index])[compare])
+            risk = float(np.percentile(strengths[index][box][region], 95))
+            missing = np.count_nonzero(region & ~clean_region[index])
+            if missing:
+                repair = np.count_nonzero(region & ~clean_region[primary] & clean_region[index])
+                if repair:
+                    partial.append((-repair, risk, error, index))
+            else:
+                whole.append((risk, error, index))
+        if whole:
+            choices[label] = min(whole)[2] + 1
             replaced += 1
         else:
-            kept += 1
-    return choices[labels], offsets, aligned, {"replaced": replaced, "kept": kept}
+            owners, changed, incomplete = stitch_character(
+                region, primary, sorted(partial), clean_region, ink_region, gray_region, footprint,
+            )
+            if changed:
+                stitched_regions.append((box, label, owners))
+                stitched += 1
+                remaining += int(incomplete)
+            else:
+                kept += 1
+    owner_map = choices[labels]
+    for box, label, owners in stitched_regions:
+        region = labels[box] == label
+        owner_map[box][region] = owners[region]
+    return owner_map, offsets, aligned, strengths, {
+        "replaced": replaced, "stitched": stitched, "stitched_with_streaks_remaining": remaining,
+        "kept": kept,
+    }
 
 
 def render(scans, mappings, size, output_size, translation, angle, preview=False,
@@ -500,7 +609,7 @@ def render(scans, mappings, size, output_size, translation, angle, preview=False
         for index in sorted(mappings):
             scan = scans[index]
             coords = shifted(offsets[index], px, py) if offsets and index in offsets else (px, py)
-            map_x, map_y, sx, sy, valid, streak = scan_coordinates(scan, mappings[index], *coords)
+            map_x, map_y, sx, sy, valid, streak, _ = scan_coordinates(scan, mappings[index], *coords)
             automatic = (owners == 0) & ~clean & (~streak | (picked == 0))
             take = inside & valid & (automatic | (owners == index + 1))
             if not take.any():
@@ -589,7 +698,7 @@ def process_page(page, candidates, metadata, config, output, debug, modules):
     mappings, details = register(scans) if len(scans) > 1 else (
         {0: (None, None)}, {"orthogonal": False, "x_source": 0, "y_source": 0, "maps": {0: [None, None]}}
     )
-    choices, offsets, aligned, glyphs = plan_replacements(scans, mappings)
+    choices, offsets, aligned, strengths, glyphs = plan_replacements(scans, mappings)
     merge, _, _ = render_preview(scans, mappings, choices, offsets)
     angle = content_angle(merge, config, page)
     if config.deskew_fix_page_size_keep_small_pages:
@@ -613,6 +722,8 @@ def process_page(page, candidates, metadata, config, output, debug, modules):
             write_image(debug / f"{index:02d}-streaks.png", scan.streaks[None, :] * 255)
             if index in mappings:
                 write_image(debug / f"{index:02d}-aligned.png", aligned[index])
+                risk = np.uint8(np.clip(strengths[index] * 16, 0, 255))
+                write_image(debug / f"{index:02d}-local-streak-strength.png", risk)
         write_image(debug / "merged-preview.png", merge)
         write_image(debug / "character-sources.png", choices)
         write_image(debug / "source-index.png", picks)
@@ -636,6 +747,7 @@ def process_page(page, candidates, metadata, config, output, debug, modules):
             f"Page {output.stem}. Aligned {len(mappings)} of {len(candidates)} scans. "
             f"{geometry} {deskew} {streaks}",
             f"  Replaced {glyphs['replaced']} whole character regions. "
+            f"Stitched {glyphs['stitched']} with compatible donors. "
             f"Kept {glyphs['kept']} streak-crossed regions on the reference scan.",
             *(f"  Could not read or crop {path}: {reason}" for path, reason in rejected.items()),
         ]
