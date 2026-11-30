@@ -554,14 +554,19 @@ def main():
                      "BLIS_NUM_THREADS", "VECLIB_MAXIMUM_THREADS"):
         os.environ[variable] = "1"
     failed = False
+    executor_kwargs = dict(
+        max_workers=num_workers,
+        mp_context=get_context("spawn"),
+        initializer=init_worker,
+        initargs=(metadata,),
+    )
     tqdm_kwargs = dict(
         total=len(pages),
         ncols=80,
         unit="page",
     )
     with (
-        ProcessPoolExecutor(max_workers=num_workers, mp_context=get_context("spawn"),
-                            initializer=init_worker, initargs=(metadata,)) as executor,
+        ProcessPoolExecutor(**executor_kwargs) as executor,
         tqdm(**tqdm_kwargs) as progress,
     ):
         futures = {}
