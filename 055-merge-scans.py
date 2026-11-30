@@ -314,7 +314,162 @@ def registration_mask(scan):
                      borderType=cv2.BORDER_CONSTANT, borderValue=0)
 
 
-def render(scans, mappings, size, output_size, translation, angle, preview=False):
+def scan_coordinates(scan, mapping, px, py):
+    map_x, map_y = [
+        np.float32(interpolate(values, *axis)) if axis is not None else values
+        for values, axis in zip((px, py), mapping)
+    ]
+    matrix = scan.preview_to_image
+    norm = matrix[2, 0] * map_x + matrix[2, 1] * map_y + matrix[2, 2]
+    sx = np.float32((matrix[0, 0] * map_x + matrix[0, 1] * map_y + matrix[0, 2]) / norm)
+    sy = np.float32((matrix[1, 0] * map_x + matrix[1, 1] * map_y + matrix[1, 2]) / norm)
+    h, w = scan.image.shape[:2]
+    valid = cv2.remap(scan.valid, map_x, map_y, cv2.INTER_NEAREST) >= 250
+    valid &= (sx >= -.001) & (sx <= w - .999) & (sy >= -.001) & (sy <= h - .999)
+    transverse = sy if scan.feed_axis == 0 else sx
+    column = np.clip(np.rint(transverse).astype(int), 0, len(scan.streaks) - 1)
+    return map_x, map_y, sx, sy, valid, scan.streaks[column] > 0
+
+
+def aligned_preview(scan, mapping, xx, yy):
+    x, y, _, _, valid, streak = scan_coordinates(scan, mapping, xx, yy)
+    gray = cv2.remap(scan.preview, x, y, cv2.INTER_LINEAR, borderValue=255)
+    gray[~valid] = 255
+    return gray, valid, streak
+
+
+def text_contrast(gray):
+    # Reduce differences in paper color and weak scanner streaks.
+    return cv2.subtract(cv2.GaussianBlur(gray, (0, 0), 4), gray)
+
+
+def local_offsets(reference, moving, usable):
+    """Find residual shifts in overlapping text patches and blend nearby measurements."""
+    h, w = reference.shape
+    step, radius, search = 24, 23, 6
+    weights = np.zeros(((h - 1) // step + 2, (w - 1) // step + 2), np.float32)
+    shifts = np.zeros((*weights.shape, 2), np.float32)
+    for row, col in np.ndindex(weights.shape):
+        y, x = row * step, col * step
+        margin = radius + search
+        if not (margin <= y < h - margin and margin <= x < w - margin):
+            continue
+        window = np.s_[y-radius:y+radius+1, x-radius:x+radius+1]
+        template = reference[window]
+        mask = usable[window]
+        if np.count_nonzero((template > 30) & mask) < 28:
+            continue
+        area = moving[y-margin:y+margin+1, x-margin:x+margin+1]
+        scores = cv2.matchTemplate(area, template, cv2.TM_CCORR_NORMED, mask=np.uint8(mask))
+        scores[~np.isfinite(scores)] = -1
+        _, score, _, (mx, my) = cv2.minMaxLoc(scores)
+        if score < .84 or not (0 < mx < 2 * search and 0 < my < 2 * search):
+            continue
+        others = scores.copy()
+        others[max(0, my-2):my+3, max(0, mx-2):mx+3] = -1
+        if score - others.max() < .025:
+            continue
+
+        def peak(left, center, right):
+            curvature = 2 * (2 * center - left - right)
+            return np.clip((right - left) / max(.0001, curvature), -.5, .5)
+
+        offset_x = mx - search + peak(*scores[my, mx-1:mx+2])
+        offset_y = my - search + peak(*scores[my-1:my+2, mx])
+        weight = (score - .8) ** 2
+        weights[row, col] = weight
+        shifts[row, col] = (offset_x * weight, offset_y * weight)
+    weights = cv2.GaussianBlur(weights, (5, 5), .95)
+    shifts = cv2.GaussianBlur(shifts, (5, 5), .95)
+    # Keep the small grid for full-resolution rendering. Its coordinates
+    # are measured in canonical preview pixels.
+    offsets = shifts / np.maximum(weights[:, :, None], .00001)
+    return offsets, step
+
+
+def shifted(offsets, px, py):
+    grid, step = offsets
+    delta = cv2.remap(grid, px / step, py / step, cv2.INTER_LINEAR,
+                      borderMode=cv2.BORDER_REPLICATE)
+    return px + delta[:, :, 0], py + delta[:, :, 1]
+
+
+def plan_replacements(scans, mappings):
+    """Assign each streak-crossed character region to one validated scan."""
+    primary = min(mappings)
+    yy, xx = np.indices(scans[primary].preview.shape, dtype=np.float32)
+    aligned, offsets, clean, ink = {}, {}, {}, {}
+    footprint = np.ones((3, 3), np.uint8)
+    for index in sorted(mappings):
+        scan, mapping = scans[index], mappings[index]
+        gray, valid, streak = aligned_preview(scan, mapping, xx, yy)
+        contrast = text_contrast(gray)
+        if index == primary:
+            reference = contrast
+            reference_clean = valid & ~streak
+        else:
+            offsets[index] = local_offsets(reference, contrast, reference_clean)
+            gray, valid, streak = aligned_preview(scan, mapping, *shifted(offsets[index], xx, yy))
+            contrast = text_contrast(gray)
+        aligned[index] = gray
+        clean[index] = cv2.erode(np.uint8(valid & ~streak), footprint,
+                                 borderType=cv2.BORDER_CONSTANT, borderValue=0).astype(bool)
+        ink[index] = (contrast > 24) & (gray < 206) & valid
+
+    # Include all scans' foreground in the region boundaries so a shifted
+    # donor stroke cannot straddle a seam. Close small vertical gaps to
+    # group dots and accents with their stems, and fill enclosed counters.
+    union = np.logical_or.reduce(list(ink.values()))
+    regions = cv2.morphologyEx(np.uint8(union), cv2.MORPH_CLOSE, np.ones((5, 1), np.uint8))
+    regions = cv2.dilate(regions, footprint)
+    contours, _ = cv2.findContours(regions, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    cv2.drawContours(regions, contours, -1, 1, cv2.FILLED)
+    count, labels, boxes, _ = cv2.connectedComponentsWithStats(regions, connectivity=8)
+    choices = np.full(count, primary + 1, np.uint16)
+    choices[0] = 0
+    replaced, kept = 0, 0
+    for label, (x, y, w, h, _) in enumerate(boxes[1:], start=1):
+        box = np.s_[y:y+h, x:x+w]
+        region = labels[box] == label
+        if np.all(clean[primary][box][region]):
+            continue
+        # Large connected illustrations stay on one source as well, but
+        # there is no reliable character match for such a region.
+        if w > 130 or h > 95:
+            kept += 1
+            continue
+        trusted = region & clean[primary][box]
+        base_text = ink[primary][box]
+        # Compare shapes only where the reference has no streak. Allow a
+        # one-pixel sampling difference, but reject a misplaced stroke.
+        base_halo = cv2.dilate(np.uint8(base_text), footprint) > 0
+        candidates = []
+        for index in sorted(offsets):
+            if not np.all(clean[index][box][region]):
+                continue
+            donor_text = ink[index][box] & region
+            known_ink = base_text & trusted
+            if np.count_nonzero(donor_text) < 3:
+                continue
+            donor_halo = cv2.dilate(np.uint8(donor_text), footprint) > 0
+            misses = np.count_nonzero(known_ink & ~donor_halo)
+            extras = np.count_nonzero(donor_text & trusted & ~base_halo)
+            support = np.count_nonzero(known_ink)
+            if support >= 5 and misses + extras <= max(1, .13 * support):
+                # Prefer the best photometric agreement on trusted pixels.
+                compare = trusted & (base_halo | donor_halo)
+                error = np.mean(cv2.absdiff(aligned[primary][box], aligned[index][box])[compare])
+                candidates.append((error, index))
+        if candidates:
+            choices[label] = min(candidates)[1] + 1
+            replaced += 1
+        else:
+            kept += 1
+    return choices[labels], offsets, aligned, {"replaced": replaced, "kept": kept}
+
+
+def render(scans, mappings, size, output_size, translation, angle, preview=False,
+           choices=None, offsets=None):
     """Sample each original through the composed inverse map, in row strips."""
     width, height = size
     out_w, out_h = output_size
@@ -338,25 +493,16 @@ def render(scans, mappings, size, output_size, translation, angle, preview=False
         tile = output[start:stop]
         picked = picks[start:stop]
         clean = np.zeros(xx.shape, dtype=bool)
+        hp, wp = scans[min(mappings)].preview.shape
+        px = xx * ((wp - 1) / (width - 1))
+        py = yy * ((hp - 1) / (height - 1))
+        owners = cv2.remap(choices, px, py, cv2.INTER_NEAREST) if choices is not None else 0
         for index in sorted(mappings):
             scan = scans[index]
-            hp, wp = scan.preview.shape
-            px, py = xx * ((wp - 1) / (width - 1)), yy * ((hp - 1) / (height - 1))
-            coords = [
-                np.float32(interpolate(values, *mapping)) if mapping is not None else values
-                for values, mapping in zip((px, py), mappings[index])
-            ]
-            map_x, map_y = coords
-            valid = inside & (cv2.remap(scan.valid, map_x, map_y, cv2.INTER_NEAREST) >= 250)
-            matrix = scan.preview_to_image
-            norm = matrix[2, 0] * map_x + matrix[2, 1] * map_y + matrix[2, 2]
-            sx = np.float32((matrix[0, 0] * map_x + matrix[0, 1] * map_y + matrix[0, 2]) / norm)
-            sy = np.float32((matrix[1, 0] * map_x + matrix[1, 1] * map_y + matrix[1, 2]) / norm)
-            h, w = scan.image.shape[:2]
-            valid &= (sx >= -.001) & (sx <= w - .999) & (sy >= -.001) & (sy <= h - .999)
-            transverse = sy if scan.feed_axis == 0 else sx
-            streak = scan.streaks[np.clip(np.rint(transverse).astype(int), 0, len(scan.streaks) - 1)] > 0
-            take = valid & ~clean & (~streak | (picked == 0))
+            coords = shifted(offsets[index], px, py) if offsets and index in offsets else (px, py)
+            map_x, map_y, sx, sy, valid, streak = scan_coordinates(scan, mappings[index], *coords)
+            automatic = (owners == 0) & ~clean & (~streak | (picked == 0))
+            take = inside & valid & (automatic | (owners == index + 1))
             if not take.any():
                 continue
             if preview:
@@ -443,15 +589,18 @@ def process_page(page, candidates, metadata, config, output, debug, modules):
     mappings, details = register(scans) if len(scans) > 1 else (
         {0: (None, None)}, {"orthogonal": False, "x_source": 0, "y_source": 0, "maps": {0: [None, None]}}
     )
-    merge, _, _ = render_preview(scans, mappings)
+    choices, offsets, aligned, glyphs = plan_replacements(scans, mappings)
+    merge, _, _ = render_preview(scans, mappings, choices, offsets)
     angle = content_angle(merge, config, page)
     if config.deskew_fix_page_size_keep_small_pages:
         target = size
     translation = (target[0] - size[0] if page % 2 else 0, (target[1] - size[1]) // 2)
-    image, picks, unresolved = render(scans, mappings, size, target, translation, angle)
+    image, picks, unresolved = render(scans, mappings, size, target, translation, angle,
+                                      choices=choices, offsets=offsets)
     if debug:
         details.update(
             page=page, rejected=rejected, angle_degrees=angle, unresolved_streak_pixels=unresolved,
+            character_regions=glyphs,
             sources=[{"path": str(scan.path), "score": scan.score, "feed_axis": "xy"[scan.feed_axis],
                       "masked_columns": int(scan.streaks.sum()), "corners": scan.corners.tolist(),
                       "pixels_used": int(np.count_nonzero(picks == index + 1))}
@@ -463,9 +612,9 @@ def process_page(page, candidates, metadata, config, output, debug, modules):
             write_image(debug / f"{index:02d}-valid.png", scan.valid)
             write_image(debug / f"{index:02d}-streaks.png", scan.streaks[None, :] * 255)
             if index in mappings:
-                aligned, _, _ = render_preview(scans, {index: mappings[index]})
-                write_image(debug / f"{index:02d}-aligned.png", aligned)
+                write_image(debug / f"{index:02d}-aligned.png", aligned[index])
         write_image(debug / "merged-preview.png", merge)
+        write_image(debug / "character-sources.png", choices)
         write_image(debug / "source-index.png", picks)
         write_image(debug / "deskewed-unleveled.png", image)
         (debug / "registration.json").write_text(json.dumps(details, indent=2) + "\n")
@@ -481,19 +630,22 @@ def process_page(page, candidates, metadata, config, output, debug, modules):
         geometry = ("Corrected stretch in both directions." if details["orthogonal"]
                     else "Used one scan as the geometry reference.")
         deskew = f"Straightened text by {abs(angle):.2f}°." if angle else "Kept the text angle."
-        streaks = (f"No clean scan covered {unresolved:,} pixels flagged as streaks."
+        streaks = (f"{unresolved:,} flagged streak pixels remain after safe replacements."
                    if unresolved else "No flagged streak pixels remain.")
         return [
             f"Page {output.stem}. Aligned {len(mappings)} of {len(candidates)} scans. "
             f"{geometry} {deskew} {streaks}",
+            f"  Replaced {glyphs['replaced']} whole character regions. "
+            f"Kept {glyphs['kept']} streak-crossed regions on the reference scan.",
             *(f"  Could not read or crop {path}: {reason}" for path, reason in rejected.items()),
         ]
 
 
-def render_preview(scans, mappings):
+def render_preview(scans, mappings, choices, offsets):
     # Use the same source priority and validity rules on the reduced images.
     size = scans[0].preview.shape[::-1]
-    return render(scans, mappings, size, size, (0, 0), 0, preview=True)
+    return render(scans, mappings, size, size, (0, 0), 0, preview=True,
+                  choices=choices, offsets=offsets)
 
 
 def init_worker(metadata):
