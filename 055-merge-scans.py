@@ -50,8 +50,55 @@ class Scan:
     valid: np.ndarray
     preview_to_image: np.ndarray
     corners: np.ndarray
+    paper_limits: dict[str, np.ndarray]
     local_streaks: tuple[np.ndarray, int] | None = None
     ink_streaks: tuple[np.ndarray, int] | None = None
+
+
+def bright_paper_limit(gray, line, edge):
+    """Find the outermost paper pixel near a fitted bright edge."""
+    vertical = edge in ("left", "right")
+    profiles = gray if vertical else gray.T
+    length, depth = profiles.shape
+    vx, vy, x0, y0 = line
+    along = np.arange(length)
+    center = x0 + (along - y0) * vx / vy if vertical else y0 + (along - x0) * vy / vx
+    radius = max(6, round(depth * .003))
+    inward = -1 if edge in ("right", "bottom") else 1
+    columns = np.rint(center).astype(int)[:, None] + inward * np.arange(-radius, radius + 1)
+    strip = profiles[along[:, None], np.clip(columns, 0, depth - 1)]
+    backing = np.median(strip[:, :4], axis=1)
+    paper = np.median(strip[:, -4:], axis=1)
+    # Measure the contrast locally so off-white paper can still define an edge.
+    light = strip >= (paper - 20)[:, None]
+    runs = light[:, :-2] & light[:, 1:-1] & light[:, 2:]
+    first = runs.argmax(axis=1)
+    confirmed = ((columns[:, 0] >= 0) & (columns[:, 0] < depth) &
+                 (columns[:, -1] >= 0) & (columns[:, -1] < depth) &
+                 (backing >= 80) & (backing <= 180) & (paper - backing >= 40) &
+                 runs.any(axis=1) & (first >= 4))
+    return np.where(confirmed, columns[along, first], 0 if inward == 1 else depth - 1)
+
+
+def inside_paper_limits(sx, sy, limits):
+    valid = np.ones(sx.shape, dtype=bool)
+    for edge, limit in limits.items():
+        along, across = (sy, sx) if edge in ("left", "right") else (sx, sy)
+        # Both rows or columns used by bilinear sampling must be inside.
+        index = np.clip(np.floor(along).astype(int), 0, len(limit) - 1)
+        next_index = np.clip(np.ceil(along).astype(int), 0, len(limit) - 1)
+        if edge in ("left", "top"):
+            valid &= np.floor(across) >= np.maximum(limit[index], limit[next_index])
+        else:
+            valid &= np.ceil(across) <= np.minimum(limit[index], limit[next_index])
+    return valid
+
+
+def source_coordinates(matrix, x, y):
+    norm = matrix[2, 0] * x + matrix[2, 1] * y + matrix[2, 2]
+    sx = (matrix[0, 0] * x + matrix[0, 1] * y + matrix[0, 2]) / norm
+    sy = (matrix[1, 0] * x + matrix[1, 1] * y + matrix[1, 2]) / norm
+    return np.float32(sx), np.float32(sy)
 
 
 def page_corners(gray, cropped_edge, dims, borders):
@@ -66,6 +113,7 @@ def page_corners(gray, cropped_edge, dims, borders):
     kernel = np.ones((5, 5), np.uint8)
     masks = [cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel) for mask in masks]
     curves = {}
+    limits = {}
     lines = []
     for index, (edge, edge_id, boundary) in enumerate(zip(EDGES, edge_ids, boundaries)):
         if edge == cropped_edge:
@@ -77,7 +125,7 @@ def page_corners(gray, cropped_edge, dims, borders):
         search = min(depth // 3, max(round(depth * .08), round(depth - .94 * expected)))
         axis = 0 if horizontal else 1
         candidates = []
-        for mask in masks:
+        for mask_index, mask in enumerate(masks):
             points = borders.detect_edge_points(gray, mask, edge_id, max(4, search))
             points = points.reshape(-1, 2)
             points = points[(points[:, axis] > .10 * length) &
@@ -89,11 +137,13 @@ def page_corners(gray, cropped_edge, dims, borders):
             distances = abs((points[:, 0] - x0) * vy - (points[:, 1] - y0) * vx)
             inliers = points[distances < max(5, depth * .003)]
             if len(inliers) >= .25 * length:
-                candidates.append((len(inliers), line, inliers))
+                candidates.append((len(inliers), line, inliers, mask_index))
         if candidates:
-            _, line, points = max(candidates, key=lambda item: item[0])
+            _, line, points, mask_index = max(candidates, key=lambda item: item[0])
             lines.append(line)
             curves[edge_id] = points
+            if mask_index == 0:
+                limits[edge] = bright_paper_limit(gray, line, edge)
         else:
             lines.append(boundary)
 
@@ -106,7 +156,7 @@ def page_corners(gray, cropped_edge, dims, borders):
                 for measured, expected in zip((width, height), dims))):
         raise ValueError(f"edge detection found implausible paper size {width:.0f}×{height:.0f}"
                          f" px (expected approximately {dims[0]:.0f}×{dims[1]:.0f})")
-    return corners, curves
+    return corners, curves, limits
 
 
 def prepare(path, page, metadata, config, size, ranking, borders, rotate_crop):
@@ -159,7 +209,7 @@ def prepare(path, page, metadata, config, size, ranking, borders, rotate_crop):
     dims = (float(metadata.get("unbinded_page_width_mm", config.unbinded_page_width_mm)) * dpi / 25.4,
             float(metadata.get("page_height_mm", config.page_height_mm)) * dpi / 25.4)
     gray = gray8(image)
-    corners, edge_points = page_corners(gray, cropped_edge, dims, borders)
+    corners, edge_points, paper_limits = page_corners(gray, cropped_edge, dims, borders)
     width, height = size
     left, right = 0., width - 1.
     if missing_feed:
@@ -185,12 +235,18 @@ def prepare(path, page, metadata, config, size, ranking, borders, rotate_crop):
         transparent=True,
     )
     valid = preview[:, :, 3].copy()
+    preview_to_image = np.linalg.inv(preview_matrix)
+    if paper_limits:
+        x = np.arange(preview_size[0], dtype=np.float32)[None, :]
+        y = np.arange(preview_size[1], dtype=np.float32)[:, None]
+        sx, sy = source_coordinates(preview_to_image, x, y)
+        valid[~inside_paper_limits(sx, sy, paper_limits)] = 0
     if missing_feed:
         columns = np.arange(preview_size[0]) / preview_matrix_scale_x
         valid[:, (columns < left - .001) | (columns > right + .001)] = 0
     preview = np.where(valid >= 250, preview[:, :, 0], 255).astype(np.uint8)
     return Scan(path, image, score, feed_axis, streaks, preview, valid,
-                np.linalg.inv(preview_matrix), corners, local_streak_strength(gray, feed_axis),
+                preview_to_image, corners, paper_limits, local_streak_strength(gray, feed_axis),
                 local_ink_streak_strength(gray, feed_axis))
 
 
@@ -403,13 +459,12 @@ def scan_coordinates(scan, mapping, px, py):
         np.float32(interpolate(values, *axis)) if axis is not None else values
         for values, axis in zip((px, py), mapping)
     ]
-    matrix = scan.preview_to_image
-    norm = matrix[2, 0] * map_x + matrix[2, 1] * map_y + matrix[2, 2]
-    sx = np.float32((matrix[0, 0] * map_x + matrix[0, 1] * map_y + matrix[0, 2]) / norm)
-    sy = np.float32((matrix[1, 0] * map_x + matrix[1, 1] * map_y + matrix[1, 2]) / norm)
+    sx, sy = source_coordinates(scan.preview_to_image, map_x, map_y)
     h, w = scan.image.shape[:2]
     valid = cv2.remap(scan.valid, map_x, map_y, cv2.INTER_NEAREST) >= 250
     valid &= (sx >= -.001) & (sx <= w - .999) & (sy >= -.001) & (sy <= h - .999)
+    if scan.paper_limits:
+        valid &= inside_paper_limits(sx, sy, scan.paper_limits)
     transverse = sy if scan.feed_axis == 0 else sx
     column = np.clip(np.rint(transverse).astype(int), 0, len(scan.streaks) - 1)
     strength = sample_streak_field(scan, scan.local_streaks, sx, sy)
