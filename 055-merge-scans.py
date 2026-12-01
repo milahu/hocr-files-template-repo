@@ -159,6 +159,21 @@ def page_corners(gray, cropped_edge, dims, borders):
     return corners, curves, limits
 
 
+def has_binding_shadow(gray, dpi):
+    """Check for the broad paper shadow at the leading binding edge."""
+    width = gray.shape[1]
+    center = gray[:, width // 10:width - width // 10]
+    edge_end = max(1, round(.5 * dpi / 25.4))
+    inner_start = round(3 * dpi / 25.4)
+    inner_end = round(5 * dpi / 25.4)
+    if not edge_end <= inner_start < inner_end <= len(center):
+        return False
+    # The upper quartile measures the paper while discounting ink and streaks.
+    edge_light = np.percentile(center[:edge_end], 75, axis=1)
+    inner_light = np.percentile(center[inner_start:inner_end], 75, axis=1)
+    return np.median(inner_light) - np.median(edge_light) >= 8
+
+
 def prepare(path, page, metadata, config, size, ranking, borders, rotate_crop):
     edge = metadata.get("scan_top_edge", config.scan_top_edge)
     dpi = float(metadata.get("scan_resolution", config.scan_resolution))
@@ -187,6 +202,10 @@ def prepare(path, page, metadata, config, size, ranking, borders, rotate_crop):
                                                requested_feed + config.scan_margin_mm))
             margin = max(0., margined_feed - requested_feed) * dpi / 25.4
             missing_feed = max(0., len(raw_gray) - len(trimmed) - margin)
+            # A visible binding shadow locates the leading edge on the paper.
+            # In that case the trailing white rows are outside the page.
+            if missing_feed and edge == "inside" and has_binding_shadow(trimmed, dpi):
+                missing_feed = 0.
         image = image[:len(trimmed)]
         raw_gray = trimmed
     score = ranking.score_image(path, gray=raw_gray)["score"]

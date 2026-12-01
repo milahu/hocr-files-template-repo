@@ -254,3 +254,98 @@ I left the script unchanged. Where are you seeing 115 mm? If it’s in a viewer,
 > i was using the wrong pixel-to-mm factor `600 / 25.6`, but the correct pixel-to-mm factor is `600 / 25.4`
 
 That explains the discrepancy. At 600 dpi, multiply pixels by `25.4 / 600` to get millimeters. Page 32’s 2693 pixels come to **114.004 mm**.
+
+> this is still broken
+> (or again broken since commit cf30de3030fe17a1eed75a48a8baebb5778f8e9f)
+>
+> example: page 9
+> input: 040-scan-pages.20261130T160520Z+0100/009.tiff
+> output: 055-merge-scans/009.tiff
+>
+> the output page width is correct (114 mm)
+> but the text block width is only about 96.7 mm but it should be 99 mm
+> and the shadow around the unbinded inside edge is 4 mm away from the full ("binded") inside edge, but that difference should only be 2 mm.
+> this means that the 055 script failed to restore the unbinded page width of 113 mm, in this case it restored a width of about 111 mm
+
+<details><summary>2 previous messages</summary>
+
+> I’ll compare pages 9 and 32 to see why the scan-width correction shrinks page 9’s text and leaves extra space at the binding edge.
+>
+> <details><summary>Edited a file, ran 8 commands</summary>
+>
+> - Ran `git log -5 --oneline
+> git show --stat cf30de3030fe17a1eed75a48a8baebb5778f8e9f
+> sed -n '119,199p' 055-merge-scans.py
+> ls 055-merge-scans/debug/{009,032}
+> git status --short 055-merge-scans.py
+> identify -format '%f %wx%h\n' 040-scan-pages.20261130T160520Z+0100/{009,032}.tiff 055-merge-scans/{009,032}.tiff`
+> - Ran `sed -n '199,267p' 055-merge-scans.py
+> cat 055-merge-scans/debug/009/registration.json
+> git show cf30de3 -- 055-merge-scans.py
+> ls /tmp | rg '055|edge'`
+> - Ran `/nix/store/1yiw3ldk43wkwkr5r0m78w8pmb7cpz8f-python3-3.13.12-env/bin/python - <<'PY'
+> import importlib as i,cv2,numpy as np
+> m=i.import_module('055-merge-scans'); r=i.import_module('060-rotate-crop')
+> for p in (9,32):
+>  a=cv2.imread(f'040-scan-pages.20261130T160520Z+0100/{p:03}.tiff',0); t=r.remove_bottom_white_rectangle(a); print(p,a.shape,t.shape,len(a)-len(t)-6000/25.4)
+>  for j in [0,5,20,30,40,50,60,70,100,2500,2530,2550,2570,2590,2610,2630,2650]:
+>   print(j,round(np.median(a[j,200:4500])),end='; ')
+>  print()
+> PY
+> ls /tmp/hocr-edge-before /tmp/hocr-edge-final`
+> - Ran `rg -n 'text_block|def content_angle' 055-merge-scans.py 000-config.py
+> which tesseract
+> for p in 055-merge-scans/009.tiff /tmp/hocr-055-width-config/032.tiff; do tesseract "$p" stdout --psm 6 tsv 2>/dev/null | awk -F '\t' '$1==4 {print $7,$8,$9,$10}'; done`
+> - Ran `/nix/store/1yiw3ldk43wkwkr5r0m78w8pmb7cpz8f-python3-3.13.12-env/bin/python - <<'PY'
+> import cv2,numpy as np
+> for p in [7,8,9,10,11,12,13,14,30,31,32,33,34]:
+>  a=cv2.imread(f'040-scan-pages.20261130T160520Z+0100/{p:03}.tiff',0)[:150,472:4252]
+>  a=np.percentile(a,75,axis=1)
+>  print(p,*[round(np.median(a[l:r]),1) for l,r in [(0,3),(3,12),(12,40),(40,75),(75,125)]])
+> PY`
+> - Wrote `./055-merge-scans.py` (+19 -0)
+> - Ran `git diff --check
+> /nix/store/1yiw3ldk43wkwkr5r0m78w8pmb7cpz8f-python3-3.13.12-env/bin/python 055-merge-scans.py 040-scan-pages.20261130T160520Z+0100 --pages 9,32 --debug --dst /tmp/hocr-055-binding-shadow`
+> - Ran `/nix/store/1yiw3ldk43wkwkr5r0m78w8pmb7cpz8f-python3-3.13.12-env/bin/python - <<'PY'
+> import cv2,numpy as np
+> from pathlib import Path
+> out=Path('/tmp/hocr-055-binding-shadow')
+> sift=cv2.SIFT_create(nfeatures=3500)
+> def features(im):
+>  return sift.detectAndCompute(cv2.resize(im,None,fx=.5,fy=.5),None)
+> for p, old in [(9,'055-merge-scans/009.tiff'),(32,'/tmp/hocr-055-width-config/032.tiff')]:
+>  page=f'{p:03}'
+>  a=cv2.imread(old,0); b=cv2.imread(str(out/f'{page}.tiff'),0)
+>  ak,ad=features(a); bk,bd=features(b)
+>  pairs=[m for m,n in cv2.BFMatcher().knnMatch(ad,bd,k=2) if m.distance < .72*n.distance]
+>  affine, matched=cv2.estimateAffine2D(np.float32([ak[m.queryIdx].pt for m in pairs]),np.float32([bk[m.trainIdx].pt for m in pairs]))
+>  print(page,'horizontal scale',affine[0,0], 'feature count', matched.sum())
+>  assert b.shape==(4488,2693)
+>  assert np.all((b[:,:24] if p%2 else b[:,-24:])==255)
+>  if p==9:
+>   print('estimated text width',96.7*affine[0,0])
+>   for im in [a,b]:
+>    profile=np.percentile(im[500:4000,:150],75,axis=0)
+>    print('near binding',[(x,round(np.median(profile[x:x+8]),1)) for x in range(24,128,8)])
+> PY
+> identify -format '%f %wx%h %x %U\n' /tmp/hocr-055-binding-shadow/{009,032}.tiff
+> git diff --check`
+> - Ran `/nix/store/1yiw3ldk43wkwkr5r0m78w8pmb7cpz8f-python3-3.13.12-env/bin/python - <<'PY'
+> import cv2,numpy as np
+> for root in ('055-merge-scans','/tmp/hocr-055-binding-shadow'):
+>  for name in ('deskewed-unleveled','source-index'):
+>   a=cv2.imread(f'{root}/debug/009/{name}.png',-1)[500:4000,:150]
+>   if name=='source-index':
+>    print(root, np.flatnonzero((a>0).mean(axis=0)>.5)[0])
+>   else:
+>    v=np.median(a,axis=0); print(np.argmin(v),v.min(),[(x,round(v[x:x+8].mean(),1)) for x in range(24,125,8)])
+> PY`
+>
+> </details>
+</details>
+
+Fixed `055-merge-scans.py` so a visible binding shadow prevents the scanner’s trailing white rows from being counted as missing page width. On page 9, that correction had inserted 70 extra white pixels at the binding edge and compressed the text.
+
+I regenerated pages 9 and 32. Matched text features put page 9’s text block at **about 99.3 mm**, up from your 96.7 mm measurement. The scanned paper now starts immediately after the 1 mm white binding strip. Page 32’s text scale is unchanged, and both pages remain 114 mm wide at 600 dpi.
+
+[Regenerated page 9](/tmp/hocr-055-binding-shadow/009.tiff) · [Regenerated page 32](/tmp/hocr-055-binding-shadow/032.tiff)
