@@ -116,3 +116,128 @@ Fixed edge cleanup in [055-merge-scans.py](./055-merge-scans.py). The script now
 Verified by rerunning pages 12–14. On page 13, the short shadow gaps cleared. In rows 4314–4487, the rightmost five columns went from 346 dark pixels below gray level 200 to zero, with 20 lighter pixels still below 245. The page interior was pixel-identical.
 
 The regenerated [page 13](/tmp/hocr-edge-final/013.tiff) is in the verification directory. Your existing output TIFF is intact.
+
+> ok, now this works on page 13, but it still fails on page 9:
+> the right edge still has a shadow from y=0 to y=490
+> the left edge still has a shadow from y=0 to y=1692 (which has been moved to the right by 24 pixels, because white pixels have been added on the inside edge to restore the full ("binded") page width)
+> ideally both these shadows should be removed
+>
+> example files:
+> 040-scan-pages.20261130T160520Z+0100/009.tiff
+> 055-merge-scans/009.tiff
+
+<details><summary>4 previous messages</summary>
+
+> I’ll compare page 9’s raw edge profiles with the rendered TIFF, including the left shadow next to the 24-pixel padding.
+>
+> <details><summary>Edited a file, ran 9 commands</summary>
+>
+> - Ran `bash /tmp/hocr-065-python 055-merge-scans.py 040-scan-pages.20261130T160520Z+0100 --pages 9 --dst /tmp/hocr-edge9-before --debug`
+> - Ran `sed -n '35,160p;205,255p' 055-merge-scans.py
+> bash /tmp/hocr-065-python - <<'PY'
+> import cv2,numpy as np
+> im=cv2.imread('055-merge-scans/009.tiff',-1)
+> print(im.shape)
+> for y in [0,5,50,100,200,300,480,490,700,1000,1500,1690,1750,2500]:
+>  print(y,im[y,24:49],im[y,-20:])
+> PY`
+> - Ran `sed -n '160,205p' 055-merge-scans.py; ls -l 055-merge-scans/009.tiff /tmp/hocr-edge9-before/debug/009; rg -n 'clean_scan_top_shadow|text_highthresh' 000-config.py; git status --short 055-merge-scans.py`
+> - Ran `bash /tmp/hocr-065-python - <<'PY'
+> import cv2,numpy as np,json
+> for page in ('009','013'):
+>  root='/tmp/hocr-edge9-before' if page=='009' else '/tmp/hocr-edge-final'
+>  j=json.load(open(f'{root}/debug/{page}/registration.json')); print(page,j['angle_degrees'])
+>  c=np.array(j['sources'][0]['corners']);print(c)
+>  raw=np.rot90(cv2.imread('040-scan-pages.20261130T160520Z+0100/'+page+'.tiff',-1))
+>  for out in [0,5,50,100,200,300,480,490,700,1000,1500,1690,1750,2500,4400]:
+>   q=out/4487; l=c[0]*(1-q)+c[3]*q; r=c[1]*(1-q)+c[2]*q; x,y=np.rint(r).astype(int); ly=round(l[1])
+>   print(out,raw[ly,:18].tolist(),raw[y,x-15:x+14].tolist())
+> PY`
+> - Wrote `./055-merge-scans.py` (+28 -8)
+> - Ran `bash /tmp/hocr-065-python 055-merge-scans.py 040-scan-pages.20261130T160520Z+0100 --pages 9,13 --dst /tmp/hocr-edge9-after --debug`
+> - Ran `bash /tmp/hocr-065-python - <<'PY'
+> import cv2,numpy as np
+> read=lambda root,p:cv2.imread(root+'/'+p+'.tiff',-1)
+> a,b=[read('/tmp/hocr-edge9-'+s,'009') for s in ('before','after')]
+> for y,x in [(slice(0,490),slice(-3,None)),(slice(0,1693),slice(24,30))]:
+>  for z in [a,b]:
+>   s=z[y,x]; print('pixels', [(t,int((s<t).sum())) for t in (100,180,200,245,255)])
+>  print('rows residual under 200',np.flatnonzero((b[y,x]<200).any(axis=1))[:100])
+> print('same interior',np.array_equal(a[20:-20,44:-20],b[20:-20,44:-20]))
+> u,v=[read(root,'013') for root in ('/tmp/hocr-edge-final','/tmp/hocr-edge9-after')]
+> print('page 13 diffs',np.count_nonzero(u!=v), 'interior',np.count_nonzero(u[20:-20,44:-20]!=v[20:-20,44:-20]))
+> PY`
+> - Ran `bash /tmp/hocr-065-python - <<'PY'
+> import importlib as I,cv2,numpy as np
+> m=I.import_module('055-merge-scans'); b=I.import_module('065-remove-page-borders'); r=I.import_module('060-rotate-crop')
+> g=cv2.imread('040-scan-pages.20261130T160520Z+0100/009.tiff',-1)
+> t=r.remove_bottom_white_rectangle(g); print(g.shape,t.shape); g=np.rot90(t).copy()
+> c,pts,lim=m.page_corners(g,'left',(113*600/25.4,190*600/25.4),b,True); print(c,list(lim),list(pts),g.shape)
+> for y in [120,125,170,220,320,420,600,610,1000,1660,1680]:
+>  x=round(c[1,0]+(c[2,0]-c[1,0])*(y-c[1,1])/(c[2,1]-c[1,1])); print(y,x,lim.get('right',np.zeros(len(g)))[y],g[y,x-8:].tolist()[:24])
+> PY
+> rg -n 'def remove_bottom_white_rectangle' 060-rotate-crop.py`
+> - Ran `bash /tmp/hocr-065-python - <<'PY'
+> import importlib as I,cv2,numpy as np
+> m=I.import_module('055-merge-scans');b=I.import_module('065-remove-page-borders');r=I.import_module('060-rotate-crop')
+> g=np.rot90(r.remove_bottom_white_rectangle(cv2.imread('040-scan-pages.20261130T160520Z+0100/009.tiff',-1))).copy()
+> c,_,l=m.page_corners(g,'left',(2669,4488),b,True)
+> im=cv2.imread('/tmp/hocr-edge9-after/009.tiff',-1)
+> for y in [135,634,721,1687]:
+>  row=round(99.407+(4581.913-99.407)*y/4487)
+>  print(y,im[y,24:33]); print([(i,l['left'][i],g[i,:9].tolist()) for i in range(row-2,row+3)])
+> PY`
+> - Wrote `./055-merge-scans.py` (+13 -8)
+> - Ran `bash /tmp/hocr-065-python 055-merge-scans.py 040-scan-pages.20261130T160520Z+0100 --pages 9,13 --dst /tmp/hocr-edge9-final --debug
+> git diff --check -- 055-merge-scans.py`
+>
+> </details>
+>
+> The two shadows have different causes. On the right, the detector skipped rows where its search window extended past the scan boundary, even though enough gray backing was visible. On the left, the clipped binding edge had a dark strip that the preview’s white threshold missed. The fix now checks both at full resolution, before padding.
+>
+> <details><summary>Edited a file, ran 5 commands</summary>
+>
+> - Ran `bash /tmp/hocr-065-python - <<'PY'
+> import cv2,numpy as np
+> read=lambda root,p:cv2.imread(root+'/'+p+'.tiff',-1)
+> a,b=[read('/tmp/hocr-edge9-'+s,'009') for s in ('before','final')]
+> for y,x in [(slice(0,491),slice(-3,None)),(slice(0,1693),slice(24,30))]:
+>  for z in [a,b]:
+>   s=z[y,x]; print('pixels', [(t,int((s<t).sum())) for t in (100,180,200,245,255)])
+>  print('rows residual under 200',np.flatnonzero((b[y,x]<200).any(axis=1))[:100])
+> print('same interior',np.array_equal(a[20:-20,44:-20],b[20:-20,44:-20]))
+> u,v=[read(root,'013') for root in ('/tmp/hocr-edge-final','/tmp/hocr-edge9-final')]
+> print('page 13 diffs',np.count_nonzero(u!=v), 'interior',np.count_nonzero(u[20:-20,44:-20]!=v[20:-20,44:-20]), 'dark', (v[4107:,-5:]<200).sum())
+> PY
+> git status --short 055-merge-scans.py`
+> - Ran `bash /tmp/hocr-065-python - <<'PY'
+> import cv2,numpy as np,importlib as I
+> a,b=[cv2.imread(p+'/013.tiff',-1) for p in ('/tmp/hocr-edge-final','/tmp/hocr-edge9-final')]
+> print(np.argwhere(a!=b))
+> m=I.import_module('055-merge-scans');r=I.import_module('060-rotate-crop');b=I.import_module('065-remove-page-borders')
+> g=np.rot90(r.remove_bottom_white_rectangle(cv2.imread('040-scan-pages.20261130T160520Z+0100/009.tiff',-1))).copy()
+> c,_,l=m.page_corners(g,'left',(2669,4488),b,True)
+> for y in range(117,126): print(y,l['right'][y],g[y,2587:].tolist())
+> PY`
+> - Ran `rg -n 'def apply_level|def .*threshold' 075-level.py; git diff --stat -- 055-merge-scans.py`
+> - Wrote `./055-merge-scans.py` (+5 -2)
+> - Ran `bash /tmp/hocr-065-python 055-merge-scans.py 040-scan-pages.20261130T160520Z+0100 --pages 9,13 --dst /tmp/hocr-edge9-final --debug
+> git diff --check -- 055-merge-scans.py`
+> - Ran `bash /tmp/hocr-065-python - <<'PY'
+> import cv2,numpy as np
+> read=lambda root,p:cv2.imread(root+'/'+p+'.tiff',-1)
+> a,b=[read('/tmp/hocr-edge9-'+s,'009') for s in ('before','final')]
+> for y,x in [(slice(0,491),slice(-3,None)),(slice(0,1693),slice(24,30))]:
+>  print([(int((v[y,x]<200).sum()),int((v[y,x]<245).sum())) for v in (a,b)])
+> print(np.array_equal(a[20:-20,44:-20],b[20:-20,44:-20]),(b[:,:24]==255).all())
+> v=read('/tmp/hocr-edge9-final','013')
+> print('13',int((v[4107:,-5:]<200).sum()))
+> PY
+> git diff --check -- 055-merge-scans.py`
+>
+> </details>
+</details>
+
+Fixed both edge cases in [055-merge-scans.py](./055-merge-scans.py). The right-edge detector now handles a partially visible strip of scanner backing, and the left-edge detector removes the binding shadow before the 24 pixels of white padding are added.
+
+On [regenerated page 9](/tmp/hocr-edge9-final/009.tiff), the rightmost three columns are white through row 490. On the left, the six columns next to the padding went from 5,102 pixels below gray level 200 to five isolated pixels through row 1692. The page interior was pixel-identical. I also reran page 13 and verified that its reported right-edge shadows stayed cleared.

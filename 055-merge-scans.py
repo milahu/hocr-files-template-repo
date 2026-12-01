@@ -55,8 +55,8 @@ class Scan:
     ink_streaks: tuple[np.ndarray, int] | None = None
 
 
-def bright_paper_limit(gray, line, edge):
-    """Find the outermost paper pixel near a fitted bright edge."""
+def bright_paper_limit(gray, line, edge, cropped=False):
+    """Find the outermost paper pixel near the expected edge."""
     vertical = edge in ("left", "right")
     profiles = gray if vertical else gray.T
     length, depth = profiles.shape
@@ -65,18 +65,42 @@ def bright_paper_limit(gray, line, edge):
     center = x0 + (along - y0) * vx / vy if vertical else y0 + (along - x0) * vy / vx
     radius = max(6, round(depth * .003))
     inward = -1 if edge in ("right", "bottom") else 1
-    columns = np.rint(center).astype(int)[:, None] + inward * np.arange(-radius, radius + 1)
+    offsets = np.arange(0 if cropped else -radius, radius + 1)
+    columns = np.rint(center).astype(int)[:, None] + inward * offsets
+    in_scan = (columns >= 0) & (columns < depth)
     strip = profiles[along[:, None], np.clip(columns, 0, depth - 1)]
-    backing = np.median(strip[:, :4], axis=1)
     paper = np.median(strip[:, -4:], axis=1)
+    if cropped:
+        # A clipped edge can start directly in the shadow. Require a
+        # dark boundary shared by adjacent profiles before trimming it.
+        boundary = strip[:, 0].copy()
+        boundary = cv2.medianBlur(boundary[:, None], 5).ravel()
+        evidence = (paper >= 160) & (paper - boundary >= 30) & (strip[:, 0] < paper - 20)
+    else:
+        # The scanner can pad the gray backing with white. Look for an
+        # uninterrupted gray band near the fit instead of sampling that pad.
+        outer = strip[:, :radius + 2]
+        bands = np.lib.stride_tricks.sliding_window_view(outer, 3, axis=1)
+        # A partial window still gives a reliable baseline when the
+        # remaining band is dark enough to be scanner gray.
+        band_end = np.where(in_scan[:, 0], np.minimum(paper - 40, 180),
+                            np.minimum(paper - 30, 150))
+        gray_band = (bands.min(axis=2) >= 80) & (bands.max(axis=2) <= band_end[:, None])
+        gray_band &= in_scan[:, :radius] & in_scan[:, 2:radius + 2]
+        evidence = gray_band.any(axis=1)
     # Measure the contrast locally so off-white paper can still define an edge.
-    light = strip >= (paper - 20)[:, None]
-    runs = light[:, :-2] & light[:, 1:-1] & light[:, 2:]
+    light = in_scan & (strip >= (paper - 20)[:, None])
+    if cropped:
+        # Allow one noisy paper sample after the transition.
+        following = (light[:, 1:-2].astype(np.uint8) + light[:, 2:-1] + light[:, 3:])
+        runs = light[:, :-3] & (following >= 2)
+    else:
+        runs = light[:, :-2] & light[:, 1:-1] & light[:, 2:]
+        # Start looking for paper after the gray band, past any white padding.
+        last_band = gray_band.shape[1] - 1 - gray_band[:, ::-1].argmax(axis=1)
+        runs &= np.arange(runs.shape[1]) >= (last_band + 3)[:, None]
     first = runs.argmax(axis=1)
-    confirmed = ((columns[:, 0] >= 0) & (columns[:, 0] < depth) &
-                 (columns[:, -1] >= 0) & (columns[:, -1] < depth) &
-                 (backing >= 80) & (backing <= 180) & (paper - backing >= 40) &
-                 runs.any(axis=1) & (first >= 4))
+    confirmed = in_scan[:, -1] & evidence & runs.any(axis=1)
     return np.where(confirmed, columns[along, first], 0 if inward == 1 else depth - 1)
 
 
@@ -101,7 +125,7 @@ def source_coordinates(matrix, x, y):
     return np.float32(sx), np.float32(sy)
 
 
-def page_corners(gray, cropped_edge, dims, borders):
+def page_corners(gray, cropped_edge, dims, borders, clean_cropped_shadow):
     """Fit visible paper edges, using the scan boundary for clipped edges."""
     h, w = gray.shape
     edge_ids = [getattr(borders, f"EDGE_{edge.upper()}") for edge in EDGES]
@@ -118,6 +142,8 @@ def page_corners(gray, cropped_edge, dims, borders):
     for index, (edge, edge_id, boundary) in enumerate(zip(EDGES, edge_ids, boundaries)):
         if edge == cropped_edge:
             lines.append(boundary)
+            if clean_cropped_shadow:
+                limits[edge] = bright_paper_limit(gray, boundary, edge, cropped=True)
             continue
         horizontal = index % 2 == 0
         depth, length = (h, w) if horizontal else (w, h)
@@ -228,7 +254,9 @@ def prepare(path, page, metadata, config, size, ranking, borders, rotate_crop):
     dims = (float(metadata.get("unbinded_page_width_mm", config.unbinded_page_width_mm)) * dpi / 25.4,
             float(metadata.get("page_height_mm", config.page_height_mm)) * dpi / 25.4)
     gray = gray8(image)
-    corners, edge_points, paper_limits = page_corners(gray, cropped_edge, dims, borders)
+    corners, edge_points, paper_limits = page_corners(
+        gray, cropped_edge, dims, borders, getattr(config, "clean_scan_top_shadow", True),
+    )
     width, height = size
     left, right = 0., width - 1.
     if missing_feed:
