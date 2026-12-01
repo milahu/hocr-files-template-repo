@@ -44,6 +44,9 @@ unbinded_page_width_back_bottom_mm = unbinded_page_width_mm + 0
 # (not the descender line of the last line)
 # NOTE the top of the text block is the ascender line of the first line
 # (not the mean line of the first line)
+# TODO should the text block height include
+# the height of running headers or running footers
+# like page numbers or chapter titles?
 text_block_width_mm = 0
 text_block_height_mm = 0
 
