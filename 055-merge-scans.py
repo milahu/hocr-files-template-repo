@@ -126,7 +126,17 @@ def prepare(path, page, metadata, config, size, ranking, borders, rotate_crop):
     trimmed = rotate_crop.remove_bottom_white_rectangle(raw_gray)
     feed_mm = (metadata.get("unbinded_page_width_mm", config.unbinded_page_width_mm)
                if edge in ("inside", "outside") else metadata.get("page_height_mm", config.page_height_mm))
+    missing_feed = 0.
     if trimmed.shape[0] >= .95 * float(feed_mm) * dpi / 25.4:
+        if len(trimmed) < len(raw_gray) and edge in ("inside", "outside"):
+            # The scanner appends white rows when it stops imaging early.
+            # Only the tail beyond the requested trailing margin is missing
+            # feed travel. Do not stretch that missing span into the text.
+            requested_feed = float(metadata.get("scan_height_mm", feed_mm))
+            margined_feed = float(metadata.get("margined_scan_height_mm",
+                                               requested_feed + config.scan_margin_mm))
+            margin = max(0., margined_feed - requested_feed) * dpi / 25.4
+            missing_feed = max(0., len(raw_gray) - len(trimmed) - margin)
         image = image[:len(trimmed)]
         raw_gray = trimmed
     score = ranking.score_image(path, gray=raw_gray)["score"]
@@ -151,11 +161,21 @@ def prepare(path, page, metadata, config, size, ranking, borders, rotate_crop):
     gray = gray8(image)
     corners, edge_points = page_corners(gray, cropped_edge, dims, borders)
     width, height = size
-    rectangle = np.float32([[0, 0], [width - 1, 0], [width - 1, height - 1], [0, height - 1]])
+    left, right = 0., width - 1.
+    if missing_feed:
+        scan_span = np.linalg.norm(corners[[1, 2]] - corners[[0, 3]], axis=1).mean()
+        span = (width - 1) * scan_span / (scan_span + missing_feed)
+        if cropped_edge == "left":
+            left = right - span
+        else:
+            right = span
+    rectangle = np.float32([[left, 0], [right, 0],
+                            [right, height - 1], [left, height - 1]])
     matrix = cv2.getPerspectiveTransform(corners, rectangle)
     scale = min(1., PREVIEW_LIMIT / max(size))
     preview_size = tuple(max(2, round(value * scale)) for value in size)
-    preview_matrix = np.diag([(preview_size[0] - 1) / (width - 1),
+    preview_matrix_scale_x = (preview_size[0] - 1) / (width - 1)
+    preview_matrix = np.diag([preview_matrix_scale_x,
                               (preview_size[1] - 1) / (height - 1), 1.]) @ matrix
     # The preview carries an alpha mask from the existing curved-edge cleanup.
     preview = cv2.warpPerspective(cv2.cvtColor(gray, cv2.COLOR_GRAY2BGRA),
@@ -165,6 +185,9 @@ def prepare(path, page, metadata, config, size, ranking, borders, rotate_crop):
         transparent=True,
     )
     valid = preview[:, :, 3].copy()
+    if missing_feed:
+        columns = np.arange(preview_size[0]) / preview_matrix_scale_x
+        valid[:, (columns < left - .001) | (columns > right + .001)] = 0
     preview = np.where(valid >= 250, preview[:, :, 0], 255).astype(np.uint8)
     return Scan(path, image, score, feed_axis, streaks, preview, valid,
                 np.linalg.inv(preview_matrix), corners, local_streak_strength(gray, feed_axis),
@@ -630,28 +653,27 @@ def plan_replacements(scans, mappings, primary=None, skip_repair=False):
     }
 
 
-def render(scans, mappings, size, output_size, translation, angle, preview=False,
+def render(scans, mappings, size, angle, preview=False,
            choices=None, offsets=None, primary=None):
     """Sample each original through the composed inverse map, in row strips."""
     primary = min(mappings) if primary is None else primary
     source_order = sorted(mappings, key=lambda index: index != primary)
     preview_inputs = {index: gray8(scans[index].image) for index in mappings} if preview else {}
     width, height = size
-    out_w, out_h = output_size
     dtype = np.uint8 if preview else max((scans[i].image.dtype for i in mappings),
                                         key=lambda value: value.itemsize)
     channels = 1 if preview or all(scans[i].image.ndim == 2 for i in mappings) else 3
     maximum = np.iinfo(dtype).max
-    shape = (out_h, out_w) if channels == 1 else (out_h, out_w, channels)
+    shape = (height, width) if channels == 1 else (height, width, channels)
     output = np.full(shape, maximum, dtype=dtype)
-    picks = np.zeros((out_h, out_w), np.uint16)
+    picks = np.zeros((height, width), np.uint16)
     unresolved = 0
     affine = cv2.getRotationMatrix2D(((width - 1) / 2, (height - 1) / 2), angle, 1)
     inverse = cv2.invertAffineTransform(affine)
-    x = np.arange(out_w, dtype=np.float32)[None, :] - translation[0]
-    for start in range(0, out_h, 256):
-        stop = min(out_h, start + 256)
-        y = np.arange(start, stop, dtype=np.float32)[:, None] - translation[1]
+    x = np.arange(width, dtype=np.float32)[None, :]
+    for start in range(0, height, 256):
+        stop = min(start + 256, height)
+        y = np.arange(start, stop, dtype=np.float32)[:, None]
         xx = np.float32(inverse[0, 0] * x + inverse[0, 1] * y + inverse[0, 2])
         yy = np.float32(inverse[1, 0] * x + inverse[1, 1] * y + inverse[1, 2])
         inside = (xx >= -.001) & (xx <= width - .999) & (yy >= -.001) & (yy <= height - .999)
@@ -766,9 +788,14 @@ def process_page(page, candidates, metadata, config, output, debug, modules):
     angle = content_angle(merge, config, page)
     if config.deskew_fix_page_size_keep_small_pages:
         target = size
-    translation = (target[0] - size[0] if page % 2 else 0, (target[1] - size[1]) // 2)
-    image, picks, unresolved = render(scans, render_maps, size, target, translation, angle,
+    image, picks, unresolved = render(scans, render_maps, size, angle,
                                       choices=choices, offsets=offsets, primary=primary)
+    if target != size:
+        padding = target[0] - size[0]
+        left, right = (padding, 0) if page % 2 else (0, padding)
+        white = (np.iinfo(image.dtype).max,) * 3
+        image = cv2.copyMakeBorder(image, 0, 0, left, right, cv2.BORDER_CONSTANT, value=white)
+        picks = cv2.copyMakeBorder(picks, 0, 0, left, right, cv2.BORDER_CONSTANT)
     if debug:
         details.update(
             page=page, rejected=rejected, angle_degrees=angle, unresolved_streak_pixels=unresolved,
@@ -800,7 +827,12 @@ def process_page(page, candidates, metadata, config, output, debug, modules):
         low, high = ((config.images_lowthresh, config.images_highthresh) if artwork
                      else (config.text_lowthresh, config.text_highthresh))
         image = level.apply_level(image, low, high)
-    write_image(output, image, config.cv2_imwrite_params)
+    params = list(config.cv2_imwrite_params)
+    if output.suffix.lower() in (".tif", ".tiff"):
+        dpi = round(config.scan_resolution)
+        params.extend([cv2.IMWRITE_TIFF_RESUNIT, 2, cv2.IMWRITE_TIFF_XDPI, dpi,
+                       cv2.IMWRITE_TIFF_YDPI, dpi])
+    write_image(output, image, params)
     if debug:
         geometry = ("Corrected stretch in both directions." if details["orthogonal"]
                     else "Used one scan as the geometry reference.")
@@ -821,7 +853,7 @@ def process_page(page, candidates, metadata, config, output, debug, modules):
 def render_preview(scans, mappings, choices, offsets, primary):
     # Use the same source priority and validity rules on the reduced images.
     size = scans[0].preview.shape[::-1]
-    return render(scans, mappings, size, size, (0, 0), 0, preview=True,
+    return render(scans, mappings, size, 0, preview=True,
                   choices=choices, offsets=offsets, primary=primary)
 
 
