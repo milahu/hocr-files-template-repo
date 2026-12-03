@@ -23,7 +23,7 @@ import numpy as np
 import psutil
 from tqdm import tqdm
 
-from _shared import (
+from epub_fxl_scanner.shared import (
     load_config,
     get_page_num,
     get_image_viewer_argstr,

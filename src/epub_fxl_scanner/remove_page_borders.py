@@ -157,7 +157,7 @@ import psutil
 from tqdm import tqdm
 
 
-from _shared import (
+from .shared import (
     load_config,
     get_page_num,
     latest_dst_exists,

@@ -43,7 +43,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from _shared import (
+from epub_fxl_scanner.shared import (
     load_config,
     get_page_num,
     parse_page_sequence,

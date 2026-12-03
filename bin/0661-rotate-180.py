@@ -11,7 +11,7 @@ from tqdm import tqdm
 
 from PIL import Image
 
-from _shared import (
+from epub_fxl_scanner.shared import (
     load_config,
     get_page_num,
     parse_page_sequence,

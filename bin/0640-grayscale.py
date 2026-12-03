@@ -18,7 +18,7 @@ import cv2
 import psutil
 from tqdm import tqdm
 
-from _shared import (
+from epub_fxl_scanner.shared import (
     load_config,
     get_page_num,
     latest_dst_exists,

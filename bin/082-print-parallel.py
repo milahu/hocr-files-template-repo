@@ -28,7 +28,7 @@ import json
 
 import pymupdf
 
-from _shared import (
+from epub_fxl_scanner.shared import (
     PageFilter,
     make_filter_page,
     parse_page_sequence,

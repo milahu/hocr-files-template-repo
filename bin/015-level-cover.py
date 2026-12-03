@@ -20,7 +20,7 @@ import psutil
 import numpy as np
 from tqdm import tqdm
 
-from _shared import (
+from epub_fxl_scanner.shared import (
     load_config,
     latest_dst_exists,
     remove_done_files,

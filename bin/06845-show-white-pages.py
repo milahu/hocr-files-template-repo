@@ -3,7 +3,7 @@
 import subprocess
 from pathlib import Path
 
-from _shared import (
+from epub_fxl_scanner.shared import (
     load_config,
 )
 

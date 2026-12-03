@@ -4,7 +4,7 @@ import shutil
 import sys
 from pathlib import Path
 
-from _shared import (
+from epub_fxl_scanner.shared import (
     load_config,
     get_page_num,
     filename_of_page,
