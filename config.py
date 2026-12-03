@@ -303,6 +303,24 @@ tessdata_base_url = "https://github.com/tesseract-ocr/tessdata_best/raw/main"
 # goodreads = 0 # goodreads.com book ID
 # cover_page = 999
 # cover_image = "055-merge-scans/999.tiff"
-# canonical_url_base = "https://TODO_REPO_OWNER_USERNAME.github.io/TODO_REPO_NAME/"
 # description = """
 # """
+
+
+
+github_repo_owner = ""
+github_repo_name = ""
+
+# main webhoster: github pages
+canonical_url_base = f"https://{github_repo_owner}.github.io/{github_repo_name}/"
+
+git_repo_mirror_urls = [
+    f"https://github.com/{github_repo_owner}/{github_repo_name}",
+    f"https://codeberg.org/{github_repo_owner}/{github_repo_name}",
+    f"https://git.disroot.org/{github_repo_owner}/{github_repo_name}",
+    # https://github.com/milahu/darknet-git-hosting-services
+    f"http://gg6zxtreajiijztyy5g6bt5o6l3qu32nrg7eulyemlhxwwl6enk6ghad.onion/{github_repo_owner}/{github_repo_name}",
+    f"http://git.dkforestseeaaq2dqz2uflmlsybvnq2irzn4ygyvu53oazyorednviid.onion/{github_repo_owner}/{github_repo_name}",
+    f"http://it7otdanqu7ktntxzm427cba6i53w6wlanlh23v5i3siqmos47pzhvyd.onion/{github_repo_owner}/{github_repo_name}",
+    f"http://gdatura24gtdy23lxd7ht3xzx6mi7mdlkabpvuefhrjn4t5jduviw5ad.onion/{github_repo_owner}/{github_repo_name}",
+]
