@@ -65,7 +65,7 @@ TODO_BOOK_TORRENT_MAGNET_LINK
 ## template
 
 this repo is based on
-[github.com/milahu/hocr-files-template-repo](https://github.com/milahu/hocr-files-template-repo).
+[github.com/milahu/epub-fxl-scanner](https://github.com/milahu/epub-fxl-scanner).
 if you want to copy this repo,
 then please copy the template repo,
 which has the latest versions of all files.
