@@ -294,6 +294,7 @@ tessdata_base_url = "https://github.com/tesseract-ocr/tessdata_best/raw/main"
 # pages = 123
 # # color_image_pages = "124,125"
 # publisher = ""
+# store_url = "https://www.amazon.de/dp/0000000000"
 # language = "de"  # German
 # language = "en"  # English
 # isbn = 0000000000000 # book number
