@@ -8,7 +8,7 @@ import types
 
 config_path = Path("000-config.py")
 
-new_config_path = Path("000-config.py")
+new_config_path = Path("config.py")
 
 # old config paths
 old_config_path_030_txt = Path("030-measure-page-size.txt")
