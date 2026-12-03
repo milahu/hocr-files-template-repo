@@ -4,7 +4,7 @@ import argparse
 import subprocess
 import sys
 
-UPSTREAM_URL = "https://github.com/milahu/hocr-files-template-repo"
+UPSTREAM_URL = "https://github.com/milahu/epub-fxl-scanner"
 
 
 def run_git(*args, check=True, capture_output=False):
