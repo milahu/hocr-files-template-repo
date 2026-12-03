@@ -1,6 +1,6 @@
 # TODO set config values
 
-num_pages = 592
+num_pages = 0
 
 color_pages = []
 
@@ -14,8 +14,8 @@ max_scan_width_mm = 215.88
 max_scan_height_mm = 355.567
 
 # physical page size (before unbinding)
-page_width_mm = 124
-page_height_mm = 190
+page_width_mm = 0
+page_height_mm = 0
 pages_block_depth_mm = 0
 
 # physical book size
