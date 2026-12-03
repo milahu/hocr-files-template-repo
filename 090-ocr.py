@@ -23,6 +23,7 @@ from _shared import (
 src = "0662-restore-page-size"
 src = "070-deskew"
 src = "075-level"
+src = "055-merge-scans"
 
 # destination directory
 dst = Path(Path(__file__).stem)
