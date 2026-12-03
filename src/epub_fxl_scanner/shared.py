@@ -6,7 +6,7 @@ from collections import defaultdict
 from types import SimpleNamespace
 import types
 
-config_path = Path("000-config.py")
+config_path = Path("config.py")
 
 new_config_path = Path("config.py")
 
