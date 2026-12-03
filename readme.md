@@ -55,3 +55,5 @@ if your epub reader fails to open these files, then just use a web browser
 - [github.com/milahu/books](https://github.com/milahu/books)
 - [diybookscanner.org/forum](https://diybookscanner.org/forum/)
 - [SLUM: The Shadow Library Uptime Monitor](https://open-slum.org/)
+- [EPUB 3.3 spec § 8.2 Fixed layouts](https://www.w3.org/TR/epub-33/#sec-fixed-layouts)
+- [hocr-to-epub-fxl](https://github.com/internetarchive/archive-hocr-tools/pull/23#issuecomment-3439800754)
