@@ -1,0 +1,92 @@
+#!/usr/bin/env python3
+
+"""Update the marked sections of readme.md in the current book directory."""
+
+import os
+import re
+import sys
+from pathlib import Path
+
+# also import files from parent dir
+sys.path.insert(0, f"{os.path.dirname(os.path.dirname(__file__))}/src")
+
+# prefer to import files from workdir
+sys.path.insert(0, f"{os.getcwd()}/src")
+
+from epub_fxl_scanner.shared import (
+    load_config,
+)
+
+
+SECTION = re.compile(
+    r"^(?P<opening><!-- <(?P<tag>[\w-]+)> -->)(?P<newline>\r?\n)"
+    r"(?P<body>.*?)"
+    r"^(?P<closing><!-- </(?P=tag)> -->)(?=\r?$)",
+    re.MULTILINE | re.DOTALL,
+)
+
+LANGUAGE_NAMES = {"de": "German", "en": "English"}
+
+
+def readme_sections(config):
+    title = config["title"]
+    date = str(config.get("date") or "")
+    year = date.split("-", 1)[0]
+    book_name = " - ".join(filter(None, (config.get("author"), title, year)))
+
+    subtitle = config.get("subtitle")
+    description = [f"{title}: {subtitle}" if subtitle else title]
+    if config.get("description"):
+        description.append(config["description"].strip("\r\n"))
+
+    language = config.get("language")
+    fields = (
+        ("Author", config.get("author")),
+        ("Translator", config.get("translator")),
+        ("Publisher", config.get("publisher")),
+        ("Published", date),
+        ("Edition", config.get("edition")),
+        ("Language", LANGUAGE_NAMES.get(language, language)),
+        ("Extent", config.get("extent")),
+        ("ISBN", config.get("isbn")),
+    )
+    metadata = [f"- {label}: {value}" for label, value in fields if value]
+    if metadata:
+        description.append("\n".join(metadata))
+
+    sections = {
+        "h1-author-title-year": f"# {book_name}",
+        "description": "\n\n".join(description),
+    }
+    if config.get("store_url"):
+        sections["store-url"] = config["store_url"]
+    cover = config.get("cover_image") or config.get("front_cover_page")
+    if isinstance(cover, (str, Path)) and cover:
+        sections["cover-image"] = f"![{book_name}](<{cover}>)"
+    if "git_repo_mirror_urls" in config:
+        sections["mirrors-list"] = "\n".join(
+            f"- {url}" for url in config["git_repo_mirror_urls"]
+        )
+    return sections
+
+
+def main():
+    sections = readme_sections(vars(load_config()))
+    readme = Path("readme.md")
+    original = readme.read_bytes().decode("utf-8")
+
+    def replace_section(match):
+        body = sections.get(match["tag"])
+        if body is None:
+            return match[0]
+        newline = match["newline"]
+        body = body.replace("\r\n", "\n").replace("\n", newline)
+        return newline.join((match["opening"], "", body, "", match["closing"]))
+
+    updated = SECTION.sub(replace_section, original)
+    if updated != original:
+        readme.write_bytes(updated.encode("utf-8"))
+
+
+if __name__ == "__main__":
+    main()
