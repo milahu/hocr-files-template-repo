@@ -1010,6 +1010,17 @@ def main():
     directories = {path.parent for paths in pages.values() for path in paths}
     if args.dst.resolve() in directories:
         parser.error("output directory must differ from the scan batches")
+    outputs = {page: args.dst / filename_of_page(page, config) for page in pages}
+    for page, output in outputs.items():
+        if not output.is_file():
+            break
+        output_mtime = output.stat().st_mtime_ns
+        if any(path.stat().st_mtime_ns > output_mtime for path in pages[page]):
+            break
+    else:
+        print("nothing to do")
+        return 0
+
     metadata = {}
     for directory in sorted(directories):
         path = directory / "config.json"
@@ -1045,7 +1056,7 @@ def main():
     ):
         futures = {}
         for page, candidates in pages.items():
-            output = args.dst / filename_of_page(page, config)
+            output = outputs[page]
             debug = args.dst / "debug" / output.stem if args.debug else None
             futures[executor.submit(process_page_task, page, candidates, output, debug)] = page
         for future in as_completed(futures):
