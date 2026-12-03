@@ -82,27 +82,28 @@ args += [
 ]
 
 
-todo_args = [
-    "--doc-title", "",
-    "--doc-subtitle", "",
-    # "--doc-subject", "",
-    "--doc-date", "2025",
-    "--doc-edition", "1",
-    "--doc-extent", "123 pages",
-    "--color-image-pages", "124,125",
-    "--doc-author", "",
-    # "--doc-introducer", "",
-    # "--doc-contributor", "",
-    # "--doc-translator", "",
-    "--doc-publisher", "",
-    "--doc-language", "de", # german
-    # "--doc-language", "en", # english
-    "--doc-isbn", "0000000000000",
-    "--doc-cover-image", "075-level/999.tiff",
-    "--canonical-url-base", "https://TODO_REPO_OWNER_USERNAME.github.io/TODO_REPO_NAME/",
-    "--doc-description", """
-""",
-]
+for option, name in (
+    ("--doc-title", "title"),
+    ("--doc-subtitle", "subtitle"),
+    ("--doc-subject", "subject"),
+    ("--doc-date", "date"),
+    ("--doc-edition", "edition"),
+    ("--doc-extent", "extent"),
+    ("--doc-author", "author"),
+    ("--doc-introducer", "introducer"),
+    ("--doc-contributor", "contributor"),
+    ("--doc-translator", "translator"),
+    ("--doc-publisher", "publisher"),
+    ("--doc-language", "language"),
+    ("--doc-isbn", "isbn"),
+    ("--doc-cover-image", "cover_image"),
+    ("--doc-description", "description"),
+    ("--color-image-pages", "color_image_pages"),
+    ("--canonical-url-base", "canonical_url_base"),
+):
+    value = getattr(config, name, None)
+    if value is not None:
+        args.extend([option, str(value)])
 
 
 print(">", shlex.join(args + sys.argv[1:]) + f" {src}/*.hocr")

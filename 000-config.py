@@ -268,3 +268,43 @@ tessdata_cache_dir = "$HOME/.cache/tessdata_best"
 # file URL format: f"{base_url}/{lang}.traineddata"
 # example file URL: f"{base_url}/eng.traineddata"
 tessdata_base_url = "https://github.com/tesseract-ocr/tessdata_best/raw/main"
+
+
+
+# Config for 100-hocr2epub.py
+# Uncomment and edit the settings for your book. CLI options can override them.
+# TODO generalize book metadata format
+# copy Library Genesis?
+# https://libgen.bz/json.php?object=e&addkeys=*&ids=209051179
+# copy EPUB metadata format?
+# https://www.w3.org/TR/epub-33/#sec-pkg-metadata
+# see also
+# https://isbndb.com/blog/book-metadata/
+
+# title = ""
+# subtitle = ""
+# author = ""
+# introducer = ""
+# contributor = ""
+# translator = ""
+# subject = "" # ?
+# # date = "2025"
+# year = 2025
+# month = 0
+# day = 0
+# edition = "1"
+# # extent = "123 pages"
+# pages = 123
+# # color_image_pages = "124,125"
+# publisher = ""
+# language = "de"  # German
+# language = "en"  # English
+# isbn = "0000000000000" # book number
+# asin = ""
+# doi = ""
+# goodreads = 0 # goodreads.com book ID
+# cover_page = 999
+# cover_image = "055-merge-scans/999.tiff"
+# canonical_url_base = "https://TODO_REPO_OWNER_USERNAME.github.io/TODO_REPO_NAME/"
+# description = """
+# """
