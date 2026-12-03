@@ -62,7 +62,9 @@ def readme_sections(config):
         sections["store-url"] = config["store_url"]
     cover = config.get("cover_image") or config.get("front_cover_page")
     if isinstance(cover, (str, Path)) and cover:
-        sections["cover-image"] = f"![{book_name}](<{cover}>)"
+        # TODO when do we need angle brackets "<...>" around "{cover}"
+        # sections["cover-image"] = f"![{book_name}](<{cover}>)"
+        sections["cover-image"] = f"![{book_name}]({cover})"
     if "git_repo_mirror_urls" in config:
         sections["mirrors-list"] = "\n".join(
             f"- {url}" for url in config["git_repo_mirror_urls"]
