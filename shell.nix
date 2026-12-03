@@ -60,4 +60,9 @@ mkShell {
 
     libtiff # tiffcp
   ];
+
+  shellHook = ''
+    # add bin to PATH
+    export PATH="$PWD/bin:$PATH"
+  '';
 }
