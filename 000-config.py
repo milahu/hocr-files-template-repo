@@ -2,6 +2,23 @@
 
 num_pages = 0
 
+# the cover pages are appended after the content pages
+# to preserve the page numbers of content pages
+front_cover_page = num_pages + 1
+back_cover_page = num_pages + 2
+
+# spine and back cover are joined into one page
+spine_cover_page = back_cover_page
+spine_width_px = 0
+
+# extra cover pages: dust jacket flaps
+front_flap_page = 0
+back_flap_page = 0
+# front_flap_page = num_pages + 3
+# back_flap_page = num_pages + 4
+
+extra_cover_pages = []
+
 color_pages = []
 
 # pages with images (grayscale or color)
