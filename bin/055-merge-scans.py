@@ -4,10 +4,10 @@
 import argparse
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import dataclass
-import importlib
 import json
 from multiprocessing import get_context
 import os
+import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -16,7 +16,24 @@ import numpy as np
 import psutil
 from tqdm import tqdm
 
-from _shared import PageFilter, filename_of_page, load_config
+# also import files from parent dir
+sys.path.insert(0, f"{os.path.dirname(os.path.dirname(__file__))}/src")
+
+# prefer to import files from workdir
+sys.path.insert(0, f"{os.getcwd()}/src")
+
+from _shared import (
+    load_config,
+    filename_of_page,
+    PageFilter,
+)
+
+from epub_fxl_scanner import (
+    find_best_scans,
+    remove_page_borders,
+    rotate_crop,
+    level_colors,
+)
 
 
 EDGES = ("top", "right", "bottom", "left")
@@ -125,10 +142,10 @@ def source_coordinates(matrix, x, y):
     return np.float32(sx), np.float32(sy)
 
 
-def page_corners(gray, cropped_edge, dims, borders, clean_cropped_shadow):
+def page_corners(gray, cropped_edge, dims, clean_cropped_shadow):
     """Fit visible paper edges, using the scan boundary for clipped edges."""
     h, w = gray.shape
-    edge_ids = [getattr(borders, f"EDGE_{edge.upper()}") for edge in EDGES]
+    edge_ids = [getattr(remove_page_borders, f"EDGE_{edge.upper()}") for edge in EDGES]
     boundaries = [(1, 0, 0, 0), (0, 1, w - 1, 0),
                   (1, 0, 0, h - 1), (0, 1, 0, 0)]
     _, bright = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY | cv2.THRESH_OTSU)
@@ -152,11 +169,11 @@ def page_corners(gray, cropped_edge, dims, borders, clean_cropped_shadow):
         axis = 0 if horizontal else 1
         candidates = []
         for mask_index, mask in enumerate(masks):
-            points = borders.detect_edge_points(gray, mask, edge_id, max(4, search))
+            points = remove_page_borders.detect_edge_points(gray, mask, edge_id, max(4, search))
             points = points.reshape(-1, 2)
             points = points[(points[:, axis] > .10 * length) &
                             (points[:, axis] < .90 * length)]
-            line = borders.fit_line_ransac_or_none(points)
+            line = remove_page_borders.fit_line_ransac_or_none(points)
             if line is None or abs(line[1 if horizontal else 0]) > .20:
                 continue
             vx, vy, x0, y0 = line
@@ -173,7 +190,7 @@ def page_corners(gray, cropped_edge, dims, borders, clean_cropped_shadow):
         else:
             lines.append(boundary)
 
-    corners = np.float32([borders.intersect_lines(lines[i - 1], lines[i])
+    corners = np.float32([remove_page_borders.intersect_lines(lines[i - 1], lines[i])
                           for i in range(4)])
     width, height = (np.linalg.norm(corners[1] - corners[0]),
                      np.linalg.norm(corners[3] - corners[0]))
@@ -200,7 +217,7 @@ def has_binding_shadow(gray, dpi):
     return np.median(inner_light) - np.median(edge_light) >= 8
 
 
-def prepare(path, page, metadata, config, size, ranking, borders, rotate_crop):
+def prepare(path, page, metadata, config, size):
     edge = metadata.get("scan_top_edge", config.scan_top_edge)
     dpi = float(metadata.get("scan_resolution", config.scan_resolution))
     if edge not in ("inside", "outside", "top", "bottom") or not np.isfinite(dpi) or dpi <= 0:
@@ -234,8 +251,8 @@ def prepare(path, page, metadata, config, size, ranking, borders, rotate_crop):
                 missing_feed = 0.
         image = image[:len(trimmed)]
         raw_gray = trimmed
-    score = ranking.score_image(path, gray=raw_gray)["score"]
-    strength = ranking.vertical_line_strength(raw_gray)
+    score = find_best_scans.score_image(path, gray=raw_gray)["score"]
+    strength = find_best_scans.vertical_line_strength(raw_gray)
     # Widen the mask to cover the interpolation footprint around a streak.
     streaks = cv2.dilate(np.uint8(strength[None, :] >= 4), np.ones((1, 5), np.uint8))
     feed_axis = 0 if edge in ("inside", "outside") else 1
@@ -255,7 +272,7 @@ def prepare(path, page, metadata, config, size, ranking, borders, rotate_crop):
             float(metadata.get("page_height_mm", config.page_height_mm)) * dpi / 25.4)
     gray = gray8(image)
     corners, edge_points, paper_limits = page_corners(
-        gray, cropped_edge, dims, borders, getattr(config, "clean_scan_top_shadow", True),
+        gray, cropped_edge, dims, getattr(config, "clean_scan_top_shadow", True),
     )
     width, height = size
     left, right = 0., width - 1.
@@ -277,7 +294,7 @@ def prepare(path, page, metadata, config, size, ranking, borders, rotate_crop):
     # The preview carries an alpha mask from the existing curved-edge cleanup.
     preview = cv2.warpPerspective(cv2.cvtColor(gray, cv2.COLOR_GRAY2BGRA),
                                   preview_matrix, preview_size)
-    borders.remove_background_outside_page(
+    remove_page_borders.remove_background_outside_page(
         preview, edge_points, np.eye(2, 3), preview_matrix, bool(page % 2), edge,
         transparent=True,
     )
@@ -859,8 +876,7 @@ def write_image(path, image, params=()):
         temp.replace(path)
 
 
-def process_page(page, candidates, metadata, config, output, debug, modules):
-    ranking, borders, rotate_crop, level = modules
+def process_page(page, candidates, metadata, config, output, debug):
     target = (round(config.page_width_px), round(config.page_height_px))
     size = (min(target[0], round(config.unbinded_page_width_mm * config.scan_resolution / 25.4)),
             target[1])
@@ -869,8 +885,7 @@ def process_page(page, candidates, metadata, config, output, debug, modules):
     scans, rejected = [], {}
     for path in candidates:
         try:
-            scans.append(prepare(path, page, metadata[path.parent], config, size,
-                                 ranking, borders, rotate_crop))
+            scans.append(prepare(path, page, metadata[path.parent], config, size))
         except (TypeError, ValueError, RuntimeError, cv2.error) as exc:
             rejected[str(path)] = str(exc)
     if not scans:
@@ -928,7 +943,7 @@ def process_page(page, candidates, metadata, config, output, debug, modules):
         )
         low, high = ((config.images_lowthresh, config.images_highthresh) if artwork
                      else (config.text_lowthresh, config.text_highthresh))
-        image = level.apply_level(image, low, high)
+        image = level_colors.apply_level(image, low, high)
     params = list(config.cv2_imwrite_params)
     if output.suffix.lower() in (".tif", ".tiff"):
         dpi = round(config.scan_resolution)
@@ -961,16 +976,13 @@ def render_preview(scans, mappings, choices, offsets, primary):
 
 def init_worker(metadata):
     cv2.setNumThreads(1)
-    global worker_metadata, worker_config, worker_modules
+    global worker_metadata, worker_config
     worker_metadata = metadata
     worker_config = load_config()
-    worker_modules = tuple(importlib.import_module(name) for name in
-                           ("045-find-best-scans", "065-remove-page-borders",
-                            "060-rotate-crop", "075-level"))
 
 
 def process_page_task(page, candidates, output, debug):
-    return process_page(page, candidates, worker_metadata, worker_config, output, debug, worker_modules)
+    return process_page(page, candidates, worker_metadata, worker_config, output, debug)
 
 
 def main():
@@ -986,11 +998,10 @@ def main():
                         help="explain per-page results and write intermediate files under DST/debug")
     args = parser.parse_args()
 
-    ranking = importlib.import_module("045-find-best-scans")
     config = load_config()
-    pages = ranking.discover_sources(args.src)
+    pages = find_best_scans.discover_sources(args.src)
     for batch in args.batch:
-        for page, path in ranking.page_images(batch):
+        for page, path in find_best_scans.page_images(batch):
             pages.setdefault(page, []).append(path)
     pages = {page: sorted({path.resolve() for path in paths})
              for page, paths in sorted(pages.items()) if args.pages(page)}
