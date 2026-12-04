@@ -82,6 +82,12 @@ doc_modified = max(
 args += [
     "--scale", str(scale),
     "--image-format", config.epub_image_format,
+
+    # TODO pass epub_images_directory_path to hocr-to-epub-fxl
+    # currently this is hard-coded as
+    # img_path = f"OEBPS/images/{page_base}.{image_format}"
+    # "--images-directory-path", config.epub_images_directory_path,
+
     "--text-format", config.epub_text_format,
     # TODO? move these config items to 000-config.py
     "--doc-modified", doc_modified,

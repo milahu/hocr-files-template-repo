@@ -324,6 +324,9 @@ def load_config(config_path=config_path, base_config=None):
     if not hasattr(config, "epub_text_format"):
         config.epub_text_format = "html"
 
+    if not hasattr(config, "epub_images_directory_path"):
+        config.epub_images_directory_path = "OEBPS/images"
+
     return config
 
 
