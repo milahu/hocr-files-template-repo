@@ -330,3 +330,11 @@ git_repo_mirror_urls = [
     f"http://it7otdanqu7ktntxzm427cba6i53w6wlanlh23v5i3siqmos47pzhvyd.onion/{github_repo_owner}/{github_repo_name}",
     f"http://gdatura24gtdy23lxd7ht3xzx6mi7mdlkabpvuefhrjn4t5jduviw5ad.onion/{github_repo_owner}/{github_repo_name}",
 ]
+
+# https://github.com/milahu/darknet-git-hosting-services
+git_repo_onion_hosts = {
+    "righttoprivacy.onion": "gg6zxtreajiijztyy5g6bt5o6l3qu32nrg7eulyemlhxwwl6enk6ghad.onion",
+    "darkforest.onion": "git.dkforestseeaaq2dqz2uflmlsybvnq2irzn4ygyvu53oazyorednviid.onion",
+    "darktea.onion": "it7otdanqu7ktntxzm427cba6i53w6wlanlh23v5i3siqmos47pzhvyd.onion",
+    "gdatura.onion": "gdatura24gtdy23lxd7ht3xzx6mi7mdlkabpvuefhrjn4t5jduviw5ad.onion",
+}
