@@ -86,33 +86,34 @@ def extent_field(value):
 
 
 def readme_sections(config):
-    title = config["title"]
-    date = str(config.get("date") or "")
+    title = config.title
+    date = str(config.date or "")
     year = date.split("-", 1)[0]
-    book_name = title
-    author = config.get("author")
-    if author:
-        book_name = f"{author} - {book_name}"
-    if year:
-        book_name = f"{book_name} ({year})"
+    book_name = title or ""
+    if title:
+        if config.author:
+            book_name = f"{config.author} - {book_name}"
+        if year:
+            book_name = f"{book_name} ({year})"
 
-    subtitle = config.get("subtitle")
-    description = [f"{title}: {subtitle}" if subtitle else title]
-    if config.get("description"):
-        description.append(config["description"].strip("\r\n"))
+    description = []
+    if title:
+        description.append(f"{title}: {config.subtitle}" if config.subtitle else title)
+    if config.description:
+        description.append(config.description.strip("\r\n"))
 
-    language = config.get("language")
+    language = config.language
     fields = (
-        ("Author", config.get("author")),
-        ("Introducer", config.get("introducer")),
-        ("Translator", config.get("translator")),
-        ("Contributor", config.get("contributor")),
-        ("Publisher", config.get("publisher")),
+        ("Author", config.author),
+        ("Introducer", config.introducer),
+        ("Translator", config.translator),
+        ("Contributor", config.contributor),
+        ("Publisher", config.publisher),
         ("Published", date),
-        ("Edition", config.get("edition")),
+        ("Edition", config.edition),
         ("Language", LANGUAGE_NAMES.get(language, language)),
-        extent_field(config.get("extent")),
-        *isbn_fields(config.get("isbn")),
+        extent_field(config.extent),
+        *isbn_fields(config.isbn),
     )
     translate_label = lambda x: x
     if language in field_label_map_by_language:
@@ -125,26 +126,27 @@ def readme_sections(config):
     if metadata:
         description.append("\n".join(metadata))
 
-    sections = {
-        "h1-author-title-year": f"# {book_name}",
-        "description": "\n\n".join(description),
-    }
-    if config.get("store_url"):
-        sections["store-url"] = config["store_url"]
-    cover = config.get("cover_image") or config.get("front_cover_page")
+    sections = {}
+    if book_name:
+        sections["h1-author-title-year"] = f"# {book_name}"
+    if description:
+        sections["description"] = "\n\n".join(description)
+    if config.store_url:
+        sections["store-url"] = config.store_url
+    cover = config.cover_image or config.front_cover_page
     if isinstance(cover, (str, Path)) and cover:
         # TODO when do we need angle brackets "<...>" around "{cover}"
         # sections["cover-image"] = f"![{book_name}](<{cover}>)"
         sections["cover-image"] = f"![{book_name}]({cover})"
-    if "git_repo_mirror_urls" in config:
+    if config.git_repo_mirror_urls is not None:
         sections["mirrors-list"] = "\n".join(
-            f"- {url}" for url in config["git_repo_mirror_urls"]
+            f"- {url}" for url in config.git_repo_mirror_urls
         )
     return sections
 
 
 def main():
-    sections = readme_sections(vars(load_config()))
+    sections = readme_sections(load_config())
     readme = Path("readme.md")
     original = readme.read_bytes().decode("utf-8")
 

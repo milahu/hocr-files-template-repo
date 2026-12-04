@@ -17,6 +17,34 @@ old_config_path_050_txt = Path("050-measure-crop-size.txt")
 
 debug_load_config = False
 
+
+book_metadata_attributes = (
+    "title",
+    "subtitle",
+    "author",
+    "introducer",
+    "translator",
+    "contributor",
+    "publisher",
+    "date",
+    "edition",
+    "language",
+    "extent",
+    "isbn",
+    "description",
+    "store_url",
+    "cover_image",
+    "front_cover_page",
+    "git_repo_mirror_urls",
+)
+
+
+def _set_book_metadata_defaults(config):
+    for attr in book_metadata_attributes:
+        if not hasattr(config, attr):
+            setattr(config, attr, None)
+
+
 def load_config(config_path=config_path, base_config=None):
 
     if debug_load_config:
@@ -32,6 +60,7 @@ def load_config(config_path=config_path, base_config=None):
         elif old_config_path_050_txt.exists():
             config = load_bash_config(old_config_path_050_txt, base_config=config)
         if config:
+            _set_book_metadata_defaults(config)
             return config
         # else: no old config was loaded
 
@@ -326,6 +355,8 @@ def load_config(config_path=config_path, base_config=None):
 
     if not hasattr(config, "epub_images_directory_path"):
         config.epub_images_directory_path = "OEBPS/images"
+
+    _set_book_metadata_defaults(config)
 
     return config
 
