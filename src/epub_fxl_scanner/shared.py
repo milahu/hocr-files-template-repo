@@ -318,6 +318,12 @@ def load_config(config_path=config_path, base_config=None):
     if getattr(config, "deskew_dark_lightness_threshold", None) != None:
         assert 0 <= config.deskew_dark_lightness_threshold <= 1
 
+    if not hasattr(config, "epub_image_format"):
+        config.epub_image_format = "avif"
+
+    if not hasattr(config, "epub_text_format"):
+        config.epub_text_format = "html"
+
     return config
 
 

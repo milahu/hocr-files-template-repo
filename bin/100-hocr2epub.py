@@ -81,8 +81,8 @@ doc_modified = max(
 
 args += [
     "--scale", str(scale),
-    "--image-format", "avif",
-    "--text-format", "html",
+    "--image-format", config.epub_image_format,
+    "--text-format", config.epub_text_format,
     # TODO? move these config items to 000-config.py
     "--doc-modified", doc_modified,
 ]
