@@ -328,6 +328,9 @@ def load_config(config_path=config_path, base_config=None):
     if not hasattr(config, "color_pages"):
         config.color_pages = []
 
+    if not hasattr(config, "grayscale_pages"):
+        config.grayscale_pages = []
+
     if not hasattr(config, "image_pages"):
         # infer image_pages from color_pages
         config.image_pages = config.color_pages
