@@ -15,6 +15,7 @@ sys.path.insert(0, f"{os.getcwd()}/src")
 
 from epub_fxl_scanner.shared import (
     load_config,
+    filename_of_page,
 )
 
 
@@ -134,6 +135,13 @@ def readme_sections(config):
     if config.store_url:
         sections["store-url"] = config.store_url
     cover = config.cover_image or config.front_cover_page
+    if isinstance(cover, int) and cover:
+        # resolve cover page number to cover image path
+        page_num = cover
+        cover = os.path.join(
+            config.epub_images_directory_path,
+            filename_of_page(page_num, config, extension=f".{config.epub_image_format}")
+        )
     if isinstance(cover, (str, Path)) and cover:
         # TODO when do we need angle brackets "<...>" around "{cover}"
         # sections["cover-image"] = f"![{book_name}](<{cover}>)"
