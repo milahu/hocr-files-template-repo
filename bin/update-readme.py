@@ -62,7 +62,12 @@ def readme_sections(config):
     title = config["title"]
     date = str(config.get("date") or "")
     year = date.split("-", 1)[0]
-    book_name = " - ".join(filter(None, (config.get("author"), title, year)))
+    book_name = title
+    author = config.get("author")
+    if author:
+        book_name = f"{author} - {book_name}"
+    if year:
+        book_name = f"{book_name} ({year})"
 
     subtitle = config.get("subtitle")
     description = [f"{title}: {subtitle}" if subtitle else title]
