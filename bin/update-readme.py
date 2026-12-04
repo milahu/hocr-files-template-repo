@@ -35,7 +35,9 @@ field_label_map_by_language = {
     # german
     "de": {
         "Author": "Autor",
+        "Introducer": "Vorwort",
         "Translator": "Übersetzer",
+        "Contributor": "Mitarbeiter",
         "Publisher": "Verlag",
         "Published": "Veröffentlicht",
         "Edition": "Auflage",
@@ -102,7 +104,9 @@ def readme_sections(config):
     language = config.get("language")
     fields = (
         ("Author", config.get("author")),
+        ("Introducer", config.get("introducer")),
         ("Translator", config.get("translator")),
+        ("Contributor", config.get("contributor")),
         ("Publisher", config.get("publisher")),
         ("Published", date),
         ("Edition", config.get("edition")),
