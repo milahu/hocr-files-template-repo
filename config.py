@@ -160,6 +160,15 @@ scan_source = "Automatic Document Feeder(left aligned,Duplex)"
 
 
 
+# config for 013-scan-cover-fixed-colors.py
+
+# TODO use a scanner that reports its serial number over USB
+# see also
+# doc/chat/ChatGPT-USB-Serial-Scanner-Comparison-20261204-1859.md
+cover_scanner_calibration_file = "data/scanner-calibration/canon-canoscan-lide-100/sn-KDKD91310/012-fix-colors.calibration.json"
+
+
+
 # --- Crop settings ---
 do_crop = False
 crop_size = (1580, 2480)

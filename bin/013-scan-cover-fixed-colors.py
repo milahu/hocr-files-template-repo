@@ -20,9 +20,15 @@ from epub_fxl_scanner.shared import (
 )
 
 
+config = load_config()
+
+
 src = Path("010-scan-cover")
-fix_colors_py = Path("012-fix-colors.py")
-calibration_json = Path("012-fix-colors.calibration.json")
+
+fix_colors_py = Path("bin/012-fix-colors.py")
+
+# calibration_json = Path("012-fix-colors.calibration.json")
+calibration_json = config.cover_scanner_calibration_file
 
 
 image_suffixes = (
