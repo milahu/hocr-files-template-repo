@@ -351,6 +351,12 @@ def load_config(config_path=config_path, base_config=None):
         if config.extra_cover_pages:
             config.cover_pages.extend(config.extra_cover_pages)
 
+    # add config.cover_pages to config.color_pages by default
+    # if cover pages are grayscale pages, then add them to config.grayscale_pages
+    for page_num in config.cover_pages:
+        if page_num in config.grayscale_pages: continue
+        config.color_pages.append(page_num)
+
     if not hasattr(config, "image_pages"):
         # infer image_pages from color_pages
         config.image_pages = config.color_pages
