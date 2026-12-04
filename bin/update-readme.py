@@ -79,7 +79,7 @@ def isbn_fields(value):
 
 
 def extent_field(value):
-    if match := re.fullmatch(r"([0-9]+) pages", value):
+    if value is not None and (match := re.fullmatch(r"([0-9]+) pages", value)):
         value = match.group(1)
         return ("Pages", value)
     return ("Extent", value)
