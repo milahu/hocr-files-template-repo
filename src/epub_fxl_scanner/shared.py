@@ -274,7 +274,11 @@ def load_config(config_path=config_path, base_config=None):
         px_of_mm(config.page_height_mm, dpi)
     )
 
-    config.rotated_scan_aspect = config.rotated_scan_x / config.rotated_scan_y
+    if config.rotated_scan_y:
+        config.rotated_scan_aspect = config.rotated_scan_x / config.rotated_scan_y
+    else:
+        # avoid ZeroDivisionError
+        config.rotated_scan_aspect = None
 
     # NOTE config.scan_margin is deprecated in favor of config.scan_margin_mm
     if not hasattr(config, "scan_margin"):
