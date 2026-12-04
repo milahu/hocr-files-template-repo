@@ -25,7 +25,25 @@ SECTION = re.compile(
     re.MULTILINE | re.DOTALL,
 )
 
-LANGUAGE_NAMES = {"de": "German", "en": "English"}
+LANGUAGE_NAMES = {
+    "de": "Deutsch",
+    "en": "English",
+}
+
+# translate field labels from english to ...
+field_label_map_by_language = {
+    # german
+    "de": {
+        "Author": "Autor",
+        "Translator": "Übersetzer",
+        "Publisher": "Verlag",
+        "Published": "Veröffentlicht",
+        "Edition": "Auflage",
+        "Language": "Sprache",
+        "Extent": "Umfang",
+        "Pages": "Seiten",
+    },
+}
 
 
 def isbn_fields(value):
@@ -58,6 +76,13 @@ def isbn_fields(value):
     return fields if original_field in fields else (original_field,)
 
 
+def extent_field(value):
+    if match := re.fullmatch(r"([0-9]+) pages", value):
+        value = match.group(1)
+        return ("Pages", value)
+    return ("Extent", value)
+
+
 def readme_sections(config):
     title = config["title"]
     date = str(config.get("date") or "")
@@ -82,10 +107,17 @@ def readme_sections(config):
         ("Published", date),
         ("Edition", config.get("edition")),
         ("Language", LANGUAGE_NAMES.get(language, language)),
-        ("Extent", config.get("extent")),
+        extent_field(config.get("extent")),
         *isbn_fields(config.get("isbn")),
     )
-    metadata = [f"- {label}: {value}" for label, value in fields if value]
+    translate_label = lambda x: x
+    if language in field_label_map_by_language:
+        # translate field labels to config.language
+        label_map = field_label_map_by_language[language]
+        def translate_label(label, label_map=label_map):
+            "translate label"
+            return label_map.get(label, label)
+    metadata = [f"- {translate_label(label)}: {value}" for label, value in fields if value]
     if metadata:
         description.append("\n".join(metadata))
 
