@@ -28,6 +28,36 @@ SECTION = re.compile(
 LANGUAGE_NAMES = {"de": "German", "en": "English"}
 
 
+def isbn_fields(value):
+    if not value:
+        return ()
+
+    isbn = re.sub(r"[\s-]", "", str(value)).upper()
+    if type(value) is int and 0 < value < 10**10:
+        isbn = isbn.zfill(10)
+
+    if re.fullmatch(r"[0-9]{9}[0-9X]", isbn):
+        body = isbn[:9]
+        original_field = ("ISBN-10", isbn)
+    elif re.fullmatch(r"[0-9]{13}", isbn):
+        original_field = ("ISBN-13", isbn)
+        if not isbn.startswith("978"):
+            return (original_field,)
+        body = isbn[3:12]
+    else:
+        return ()
+
+    checksum10 = -sum(weight * int(digit) for weight, digit in zip(range(10, 1, -1), body)) % 11
+    isbn10 = body + ("X" if checksum10 == 10 else str(checksum10))
+
+    body13 = "978" + body
+    checksum13 = -sum(weight * int(digit) for weight, digit in zip((1, 3) * 6, body13)) % 10
+    isbn13 = body13 + str(checksum13)
+
+    fields = (("ISBN-10", isbn10), ("ISBN-13", isbn13))
+    return fields if original_field in fields else (original_field,)
+
+
 def readme_sections(config):
     title = config["title"]
     date = str(config.get("date") or "")
@@ -48,7 +78,7 @@ def readme_sections(config):
         ("Edition", config.get("edition")),
         ("Language", LANGUAGE_NAMES.get(language, language)),
         ("Extent", config.get("extent")),
-        ("ISBN", config.get("isbn")),
+        *isbn_fields(config.get("isbn")),
     )
     metadata = [f"- {label}: {value}" for label, value in fields if value]
     if metadata:

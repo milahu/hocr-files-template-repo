@@ -234,3 +234,56 @@ The script updates the heading, store URL, description, cover image, and mirror 
 </details>
 
 Updated [bin/update-readme.py](./bin/update-readme.py) to use `epub_fxl_scanner.shared.load_config()`, with the working directory’s `src` taking precedence. Verified that the shared loader produces byte-for-byte identical README output.
+
+> for the ISBN number, it should render both variants to the readme, ISBN-10 and ISBN-13. config.isbn can be either an ISBN-13 number or an ISBN-10 number. the script should auto-detect the variant of config.isbn and generate the other variant, so it can render both variants to the readme. only if it is not possible to generate the other variant, the script should render only one variant to the readme. in the readme, the ISBN numbers should have a full item name, so either "ISBN-10" or "ISBN-13"
+
+<details><summary>2 previous messages</summary>
+
+> I’ll add ISBN conversion to the updater and verify both input formats, including an ISBN-13 with no ISBN-10 equivalent.
+>
+> <details><summary>Edited a file, explored a file, a search, ran 2 commands</summary>
+>
+> <details><summary>Explored a file, a search</summary>
+>
+> - Searched for `isbn|readme_sections` in `update-readme.py`
+> - Read `./bin/update-readme.py`
+>
+> </details>
+>
+> - Ran `head -65 readme.md; git status --short -- readme.md bin/update-readme.py`
+>
+> - Wrote `./bin/update-readme.py` (+31 -1)
+>
+> - Ran `python -B - <<'PY'
+> from pathlib import Path
+> import runpy
+>
+> sections = runpy.run_path(str(Path('bin/update-readme.py').resolve()))['readme_sections']
+> cases = [
+>     (9783929886832, ['- ISBN-10: 3929886839', '- ISBN-13: 9783929886832']),
+>     (3929886839, ['- ISBN-10: 3929886839', '- ISBN-13: 9783929886832']),
+>     ('0-8044-2957-x', ['- ISBN-10: 080442957X', '- ISBN-13: 9780804429573']),
+>     (9780804429573, ['- ISBN-10: 080442957X', '- ISBN-13: 9780804429573']),
+>     (306406152, ['- ISBN-10: 0306406152', '- ISBN-13: 9780306406157']),
+>     (9791090636071, ['- ISBN-13: 9791090636071']),
+>     (9783929886833, ['- ISBN-13: 9783929886833']),
+>     (None, []),
+> ]
+> for isbn, expected in cases:
+>     description = sections({'title': 'Example', 'isbn': isbn})['description']
+>     assert [line for line in description.splitlines() if line.startswith('- ISBN')] == expected, isbn
+> print('All eight ISBN rendering cases passed.')
+> PY
+> git diff --check`
+>
+> </details>
+</details>
+
+Updated `bin/update-readme.py` to detect ISBN-10 or ISBN-13 input and render both variants when conversion is possible. If there’s no equivalent, it renders only the supplied variant under its full label.
+
+For the current config, it generates:
+
+- ISBN-10: 3929886839
+- ISBN-13: 9783929886832
+
+Verified both conversion directions, an ISBN-10 ending in `X`, and a `979` ISBN-13 with no ISBN-10 equivalent.
