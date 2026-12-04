@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 
 import os
+import sys
 import time
 import json
 import subprocess
@@ -9,6 +10,12 @@ from multiprocessing import Pool
 
 import psutil
 import requests
+
+# also import files from parent dir
+sys.path.insert(0, f"{os.path.dirname(os.path.dirname(__file__))}/src")
+
+# prefer to import files from workdir
+sys.path.insert(0, f"{os.getcwd()}/src")
 
 from epub_fxl_scanner.shared import (
     load_config,
