@@ -110,12 +110,14 @@ for option, name in (
     ("--doc-isbn", "isbn"),
     ("--doc-cover-image", "cover_image"),
     ("--doc-description", "description"),
-    ("--color-image-pages", "color_image_pages"),
     ("--canonical-url-base", "canonical_url_base"),
 ):
     value = getattr(config, name, None)
     if value is not None:
         args.extend([option, str(value)])
+
+if config.color_pages:
+    args.extend(["--color-image-pages", ",".join(map(str, config.color_pages))])
 
 
 print(">", shlex.join(args + sys.argv[1:]) + f" {src}/*.hocr")

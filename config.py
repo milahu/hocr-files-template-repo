@@ -292,7 +292,6 @@ tessdata_base_url = "https://github.com/tesseract-ocr/tessdata_best/raw/main"
 # edition = 1
 # # extent = "123 pages"
 # pages = 123
-# # color_image_pages = "124,125"
 # publisher = ""
 # store_url = "https://www.amazon.de/dp/0000000000"
 # language = "de"  # German
