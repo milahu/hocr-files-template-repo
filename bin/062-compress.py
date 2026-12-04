@@ -32,6 +32,12 @@ import psutil
 from PIL import Image
 from tqdm import tqdm
 
+# also import files from parent dir
+sys.path.insert(0, f"{os.path.dirname(os.path.dirname(__file__))}/src")
+
+# prefer to import files from workdir
+sys.path.insert(0, f"{os.getcwd()}/src")
+
 from epub_fxl_scanner.shared import (
     load_config,
     get_page_num,

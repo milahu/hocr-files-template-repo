@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 
 import argparse
+import os
 import sys
 from collections import OrderedDict
 from pathlib import Path
@@ -42,6 +43,12 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+
+# also import files from parent dir
+sys.path.insert(0, f"{os.path.dirname(os.path.dirname(__file__))}/src")
+
+# prefer to import files from workdir
+sys.path.insert(0, f"{os.getcwd()}/src")
 
 from epub_fxl_scanner.shared import (
     load_config,

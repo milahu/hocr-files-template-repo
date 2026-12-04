@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 
+import os
+import sys
 import argparse
 import json
 import re
@@ -8,6 +10,12 @@ import subprocess
 import time
 from datetime import datetime
 from pathlib import Path
+
+# also import files from parent dir
+sys.path.insert(0, f"{os.path.dirname(os.path.dirname(__file__))}/src")
+
+# prefer to import files from workdir
+sys.path.insert(0, f"{os.getcwd()}/src")
 
 from epub_fxl_scanner.shared import (
     load_config,

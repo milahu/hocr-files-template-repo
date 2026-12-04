@@ -8,6 +8,7 @@
 # longer useful. Converting to grayscale reduces each image from 3 channels
 # to 1 channel and makes subsequent pipeline stages more efficient.
 
+import os
 import sys
 import time
 import traceback
@@ -17,6 +18,12 @@ from concurrent.futures import ProcessPoolExecutor, as_completed
 import cv2
 import psutil
 from tqdm import tqdm
+
+# also import files from parent dir
+sys.path.insert(0, f"{os.path.dirname(os.path.dirname(__file__))}/src")
+
+# prefer to import files from workdir
+sys.path.insert(0, f"{os.getcwd()}/src")
 
 from epub_fxl_scanner.shared import (
     load_config,

@@ -28,6 +28,12 @@ import json
 
 import pymupdf
 
+# also import files from parent dir
+sys.path.insert(0, f"{os.path.dirname(os.path.dirname(__file__))}/src")
+
+# prefer to import files from workdir
+sys.path.insert(0, f"{os.getcwd()}/src")
+
 from epub_fxl_scanner.shared import (
     PageFilter,
     make_filter_page,
