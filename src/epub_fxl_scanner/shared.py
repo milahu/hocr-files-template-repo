@@ -331,6 +331,26 @@ def load_config(config_path=config_path, base_config=None):
     if not hasattr(config, "grayscale_pages"):
         config.grayscale_pages = []
 
+    if not hasattr(config, "cover_pages"):
+        config.cover_pages = []
+        possible_cover_pages = [
+            config.front_cover_page,
+            config.back_cover_page,
+        ]
+        if config.spine_cover_page != config.back_cover_page:
+            # the cover spine is on a separate page
+            # not joined with the cover back
+            possible_cover_pages += [config.spine_cover_page]
+        possible_cover_pages += [
+            config.front_flap_page,
+            config.back_flap_page,
+        ]
+        for page_num in possible_cover_pages:
+            if not page_num: continue
+            config.cover_pages.append(page_num)
+        if config.extra_cover_pages:
+            config.cover_pages.extend(config.extra_cover_pages)
+
     if not hasattr(config, "image_pages"):
         # infer image_pages from color_pages
         config.image_pages = config.color_pages
