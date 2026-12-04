@@ -309,8 +309,6 @@ tessdata_base_url = "https://github.com/tesseract-ocr/tessdata_best/raw/main"
 # asin = ""
 # doi = ""
 # goodreads = 0 # goodreads.com book ID
-# cover_page = 999
-# cover_image = "055-merge-scans/999.tiff"
 # description = """
 # """
 
